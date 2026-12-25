@@ -6,9 +6,10 @@ exact source ranges for every piece of syntax, which the rewriter needs.
 """
 
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 
-from pyslang import DiagnosticEngine, ast, syntax
+from pyslang import Bag, DiagnosticEngine, SourceManager, ast, parsing, syntax
 
 from .errors import AbutError
 from .model import Connection, Design, Direction, Instance, ModuleDef, Net, Span
@@ -19,14 +20,36 @@ _DIRECTIONS = {
     ast.ArgumentDirection.InOut: Direction.INOUT,
 }
 
+_REFERENCES = (ast.ExpressionKind.NamedValue, ast.ExpressionKind.HierarchicalValue)
+_SELECTS = (
+    ast.ExpressionKind.ElementSelect,
+    ast.ExpressionKind.RangeSelect,
+    ast.ExpressionKind.MemberAccess,
+)
 
-def load_design(files: list[Path], top: str) -> Design:
+
+def load_design(
+    files: list[Path],
+    top: str,
+    include_dirs: Sequence[Path] = (),
+    defines: Sequence[str] = (),
+) -> Design:
+    """Elaborate `files`. Each define is `NAME` (meaning 1) or `NAME=VALUE`."""
     files = [Path(f) for f in files]
+    source_manager = SourceManager()
+    for d in include_dirs:
+        if not Path(d).is_dir():
+            raise AbutError(f"no such include directory: {d}")
+        source_manager.addUserDirectories(str(d))
+    preprocessor = parsing.PreprocessorOptions()
+    preprocessor.predefines = list(defines)
+    options = Bag([preprocessor])
+
     compilation = ast.Compilation()
     for f in files:
         if not f.is_file():
             raise AbutError(f"no such file: {f}")
-        compilation.addSyntaxTree(syntax.SyntaxTree.fromFile(str(f)))
+        compilation.addSyntaxTree(syntax.SyntaxTree.fromFile(str(f), source_manager, options))
 
     diagnostics = compilation.getAllDiagnostics()
     if any(d.isError() for d in diagnostics):
@@ -56,14 +79,16 @@ class _Builder:
 
         top_ports = {p.name for p in top.body.portList}
         nets: dict[str, Net] = {}
+        symbols: dict[str, ast.Symbol] = {}  # the pyslang symbol of each net
         instances: dict[str, Instance] = {}
         modules: dict[str, ModuleDef] = {}
-        first_instance: int | None = None
+        first_instance = None  # location of the first instance statement
 
         for member in top.body:
             if member.kind == ast.SymbolKind.InstanceArray:
                 raise AbutError(f"instance arrays are not supported yet: {member.name}")
             if member.kind in (ast.SymbolKind.Net, ast.SymbolKind.Variable):
+                symbols[member.name] = member
                 nets[member.name] = Net(
                     name=member.name,
                     width=member.type.bitWidth,
@@ -76,22 +101,26 @@ class _Builder:
             inst = self._instance(member)
             instances[inst.name] = inst
             hier = member.syntax.parent  # the whole `mod u_x (...);` statement
-            start = hier.sourceRange.start.offset
-            first_instance = start if first_instance is None else min(first_instance, start)
+            if first_instance is None:  # members come in source order
+                first_instance = hier.sourceRange.start
 
             definition = member.definition
             if definition.name not in modules:
                 modules[definition.name] = self._module(definition, counts[definition.name])
 
             for pc in member.portConnections:
-                self._connection(member.name, pc, nets)
+                self._connection(member, pc, nets)
 
-        top_file = self._file(top.body.definition.syntax.sourceRange.start)
-        text = top_file.read_bytes()
+        self._other_uses(top, nets, symbols)
+
         if first_instance is None:
             raise AbutError(f"top module '{top_name}' has no instances")
-        # New declarations go on their own line, just before the first instance.
-        decl_insert = text.rfind(b"\n", 0, first_instance) + 1
+        top_file = self._file(first_instance)
+        decl_insert = 0
+        if top_file is not None:
+            # New declarations go on their own line, just before the first instance.
+            text = top_file.read_bytes()
+            decl_insert = text.rfind(b"\n", 0, first_instance.offset) + 1
 
         return Design(
             top=top_name,
@@ -130,7 +159,7 @@ class _Builder:
         return Instance(
             name=member.name,
             module=member.definition.name,
-            file=self._file(s.sourceRange.start),
+            file=self._file(s.closeParen.location),
             close_paren=s.closeParen.location.offset,
             has_connections=any(k != "Token" for k in kinds),
             uses_ordered_ports="OrderedPortConnectionSyntax" in kinds,
@@ -140,11 +169,15 @@ class _Builder:
         s = definition.syntax
         ports = s.header.ports
         ports_end = ports_close = None
+        edited = [s.endmodule.location]  # everywhere a feedthrough adds text
         if ports is not None and type(ports).__name__ == "AnsiPortListSyntax":
             ports_close = ports.closeParen.location.offset
+            edited.append(ports.closeParen.location)
             port_nodes = [p for p in ports.ports if type(p).__name__ != "Token"]
             if port_nodes:
-                ports_end = port_nodes[-1].sourceRange.end.offset
+                end = port_nodes[-1].sourceRange.end
+                ports_end = end.offset
+                edited.append(end)
         port_names = set()
         if ports is not None:
             port_names = {
@@ -154,7 +187,7 @@ class _Builder:
             }
         return ModuleDef(
             name=definition.name,
-            file=self._file(s.sourceRange.start),
+            file=self._file(*edited),
             port_names=port_names,
             ports_end=ports_end,
             ports_close=ports_close,
@@ -162,7 +195,8 @@ class _Builder:
             instance_count=count,
         )
 
-    def _connection(self, instance: str, pc, nets: dict[str, Net]) -> None:
+    def _connection(self, member, pc, nets: dict[str, Net]) -> None:
+        instance = member.name
         expr = pc.expression
         if expr is None:
             return  # unconnected port
@@ -181,20 +215,112 @@ class _Builder:
                 f"{instance}.{pc.port.name}: `{target.symbol.name}` is not declared "
                 "in the top module"
             )
-        r = target.sourceRange
+        expr_span, template = self._connection_edit(member.syntax, pc.port.name, target)
         net.connections.append(
             Connection(
                 instance=instance,
                 port=pc.port.name,
                 direction=_DIRECTIONS[pc.port.direction],
                 width=pc.port.type.bitWidth,
-                expr=Span(self._file(r.start), r.start.offset, r.end.offset),
+                expr=expr_span,
+                template=template,
             )
         )
 
-    def _file(self, location) -> Path:
-        path = Path(self.sm.getFileName(location))
-        return self._by_resolved.get(path.resolve(), path)
+    def _connection_edit(self, syntax, port: str, target) -> tuple[Span, str]:
+        """Where and how to connect another net to `port`; see `Connection`."""
+        def span(start, end) -> Span:
+            return Span(self._file(start, end), start.offset, end.offset)
+
+        wildcard = False
+        for c in syntax.connections:
+            kind = type(c).__name__
+            if kind == "WildcardPortConnectionSyntax":
+                wildcard = True
+            elif kind == "NamedPortConnectionSyntax" and c.name.valueText == port:
+                if not c.openParen:
+                    end = c.name.range.end
+                    return span(end, end), "({})"
+                wildcard = False
+                break
+        if wildcard:
+            close = syntax.closeParen.location
+            return span(close, close), f", .{port}({{}})"
+        return span(target.sourceRange.start, target.sourceRange.end), "{}"
+
+    def _other_uses(self, top, nets: dict[str, Net], symbols: dict[str, ast.Symbol]) -> None:
+        """Record every use of a net that is not one of its `connections`."""
+        def key(expr) -> tuple:
+            start = expr.sourceRange.start
+            return expr.symbol.name, start.buffer, start.offset
+
+        def is_net(expr) -> bool:
+            return symbols.get(expr.symbol.name) is expr.symbol
+
+        # Expressions already in `connections`. A direct child's connections are
+        # plain names, so each is a single reference.
+        direct = set()
+        for member in top.body:
+            if member.kind == ast.SymbolKind.Instance:
+                for pc in member.portConnections:
+                    direct |= {key(e) for e in _targets(pc.expression)}
+                    if pc.expression is not None and pc.expression.kind in _REFERENCES:
+                        direct.add(key(pc.expression))
+
+        driven = set()
+
+        # The visitor reaches an assignment before the names inside it. It also
+        # models connections to output and inout ports as assignments.
+        def on_assignment(expr) -> None:
+            driven.update(key(e) for e in _targets(expr) if is_net(e))
+
+        def on_reference(expr) -> None:
+            if not is_net(expr) or key(expr) in direct:
+                return
+            net = nets[expr.symbol.name]
+            uses = net.other_drivers if key(expr) in driven else net.other_reads
+            place = self._place(expr.sourceRange.start)
+            if place not in uses:  # a generate loop repeats the same text
+                uses.append(place)
+
+        top.visit(lookup_table={
+            ast.ExpressionKind.Assignment: on_assignment,
+            **dict.fromkeys(_REFERENCES, on_reference),
+        })
+
+    def _place(self, location) -> str:
+        location = self.sm.getFullyExpandedLoc(location)
+        return f"{Path(self.sm.getFileName(location)).name}:{self.sm.getLineNumber(location)}"
+
+    def _file(self, *locations) -> Path | None:
+        """The input file all of `locations` are in, or None if they cannot be edited.
+
+        Text from a macro expansion or an included file has offsets that do not
+        refer to any input file.
+        """
+        found = set()
+        for location in locations:
+            if self.sm.isMacroLoc(location):
+                return None
+            path = Path(self.sm.getFileName(location))
+            found.add(self._by_resolved.get(path.resolve()))
+        return found.pop() if len(found) == 1 else None
+
+
+def _targets(expr) -> list:
+    """The names an assignment writes to; empty for any other expression."""
+    if expr is None or expr.kind != ast.ExpressionKind.Assignment:
+        return []
+    names, todo = [], [expr.left]
+    while todo:
+        e = todo.pop()
+        if e.kind in _REFERENCES:
+            names.append(e)
+        elif e.kind == ast.ExpressionKind.Concatenation:
+            todo += e.operands
+        elif e.kind in _SELECTS:
+            todo.append(e.value)
+    return names
 
 
 def _is_constant(expr) -> bool:

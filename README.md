@@ -33,4 +33,7 @@ Run the tests with `.venv/bin/pytest`. If [Verilator](https://verilator.org) 5
 and a C++ compiler are installed, they also lint the routed RTL and check that it
 simulates like the original; without Verilator those tests are skipped.
 
+[examples/grid2x2/orfs](examples/grid2x2/orfs/README.md) sets the same design up as an
+abutted floorplan for OpenROAD-flow-scripts, which builds it to GDS.
+
 See [docs/](docs/README.md) for documentation and design decisions.

@@ -36,7 +36,8 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
     # 1. Add the feedthrough ports and pass-through assignments to each module.
     for name, fts in by_module.items():
         module = design.modules[name]
-        text = sources[module.file]
+        file = _editable(module.file, f"module `{name}`")
+        text = sources[file]
         if module.ports_close is None:
             raise AbutError(
                 f"module `{name}` needs a feedthrough but has no ANSI port list "
@@ -48,11 +49,11 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
             decls.append(f"{indent}input  {_logic(ft.width)}{ft.in_port}")
             decls.append(f"{indent}output {_logic(ft.width)}{ft.out_port}")
         if module.ports_end is not None:
-            edits[module.file].append(
+            edits[file].append(
                 Edit(module.ports_end, module.ports_end, ",\n" + ",\n".join(decls))
             )
         else:
-            edits[module.file].append(
+            edits[file].append(
                 Edit(module.ports_close, module.ports_close, "\n" + ",\n".join(decls) + "\n")
             )
         body = "".join(
@@ -60,15 +61,16 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
             f"{indent}assign {ft.out_port} = {ft.in_port};\n"
             for ft in fts
         )
-        edits[module.file].append(Edit(module.endmodule, module.endmodule, body))
+        edits[file].append(Edit(module.endmodule, module.endmodule, body))
 
     # 2. Declare the new nets in the top module.
     if plan.new_nets:
-        text = sources[design.top_file]
+        file = _editable(design.top_file, f"the first instance in `{design.top}`")
+        text = sources[file]
         indent = _indent_at(text, design.decl_insert)
         lines = [f"{indent}// abut: nets driven by feedthroughs\n"]
         lines += [f"{indent}{_logic(w)}{n};\n" for n, w in plan.new_nets.items()]
-        edits[design.top_file].append(
+        edits[file].append(
             Edit(design.decl_insert, design.decl_insert, "".join(lines) + "\n")
         )
 
@@ -85,7 +87,8 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
             conns.append(f".{ft.in_port}({ft.in_net})")
             conns.append(f".{ft.out_port}({ft.out_net})")
         sep = ", " if inst.has_connections else ""
-        edits[inst.file].append(Edit(inst.close_paren, inst.close_paren, sep + ", ".join(conns)))
+        file = _editable(inst.file, f"instance {name}")
+        edits[file].append(Edit(inst.close_paren, inst.close_paren, sep + ", ".join(conns)))
 
     # 4. Move each sink beyond a feedthrough onto the feedthrough's output.
     for rc in plan.reconnects:
@@ -93,7 +96,8 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
             c for c in design.nets[rc.old_net].connections
             if c.instance == rc.instance and c.port == rc.port
         )
-        edits[conn.expr.file].append(Edit(conn.expr.start, conn.expr.end, rc.new_net))
+        file = _editable(conn.expr.file, f"the connection to {rc.instance}.{rc.port}")
+        edits[file].append(Edit(conn.expr.start, conn.expr.end, conn.template.format(rc.new_net)))
 
     return {f: _apply(f, sources[f], edits.get(f, [])).decode() for f in design.files}
 
@@ -123,6 +127,15 @@ def _apply(path: Path, text: bytes, edits: list[Edit]) -> bytes:
     for e in ordered:
         text = text[: e.start] + e.text.encode() + text[e.end :]
     return text
+
+
+def _editable(file: Path | None, what: str) -> Path:
+    if file is None:
+        raise AbutError(
+            f"{what} must be edited, but its text comes from a macro or an included "
+            "file; this is not supported yet"
+        )
+    return file
 
 
 def _logic(width: int) -> str:

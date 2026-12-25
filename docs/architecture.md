@@ -44,4 +44,9 @@ Each of these stops with an error that names the limit, not wrong output.
   uniquification yet) and an ANSI port list.
 - Nets that touch a top-level port, `inout`s, and nets with several drivers
   cannot be routed.
+- Text that comes from a macro or an included file cannot be edited.
+- Only sinks on the top module's direct child instances can be rerouted. If a net is also
+  read elsewhere (logic in the top module, instances in generate blocks,
+  hierarchical references), its route must list the sinks it goes `to`; the
+  other reads stay on the original net, and `abut` reports them.
 - A block cannot both read a net and pass it on.

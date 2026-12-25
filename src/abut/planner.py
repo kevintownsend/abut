@@ -41,6 +41,7 @@ class NetRoute:
     net: str
     driver: str
     paths: dict[str, list[str]]  # sink instance -> instances from driver to sink
+    not_rerouted: list[str]  # where else the original net is still read, as `file:line`
 
 
 @dataclass
@@ -84,6 +85,11 @@ def unroutable_reason(net: Net) -> str | None:
         return "has inout connections (not supported yet)"
     if net.is_top_port:
         return "connects to a top-level port (not supported yet)"
+    if net.other_drivers:
+        return (
+            f"is driven at {', '.join(net.other_drivers)}; only a net driven by one "
+            "instance directly in the top module is supported"
+        )
     if len(net.drivers) != 1:
         return f"has {len(net.drivers)} instance drivers (expected 1)"
     return None
@@ -93,8 +99,18 @@ def _paths(design: Design, net: Net, routes: list[Route]) -> dict[str, list[str]
     """The instances each routed sink's signal passes through, driver and sink included."""
     driver = net.drivers[0].instance
     sinks = {s.instance for s in net.sinks} - {driver}
+    elsewhere = (
+        f"is read at {', '.join(net.other_reads)}, which abut cannot reroute; only "
+        "instances directly in the top module are supported"
+    )
     if not sinks:
-        raise AbutError(f"net `{net.name}` has no sinks to route to")
+        why = f": it {elsewhere}" if net.other_reads else ""
+        raise AbutError(f"net `{net.name}` has no sinks to route to{why}")
+    if net.other_reads and any(route.to is None for route in routes):
+        raise AbutError(
+            f"net `{net.name}` {elsewhere}. To route only some sinks and leave the "
+            f"rest on the original net, list them, e.g. `to = [\"{min(sinks)}\"]`"
+        )
     paths: dict[str, list[str]] = {}
     for route in routes:
         for name in route.via:
@@ -124,7 +140,9 @@ def _ports_of(design: Design, instance: str) -> set[str]:
 def _route_net(design: Design, net: Net, routes: list[Route], plan: Plan) -> None:
     driver = net.drivers[0].instance
     paths = _paths(design, net, routes)
-    plan.routes.append(NetRoute(net=net.name, driver=driver, paths=paths))
+    plan.routes.append(
+        NetRoute(net=net.name, driver=driver, paths=paths, not_rerouted=net.other_reads)
+    )
 
     # Blocks strictly inside a path carry the net through.
     interior = {node for path in paths.values() for node in path[1:-1]}
