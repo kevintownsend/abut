@@ -1,0 +1,59 @@
+"""Command-line interface.
+
+    abut plan  -r routes.toml rtl/*.sv            show the feedthroughs the routes need
+    abut route -r routes.toml -o out/ rtl/*.sv    write the design with feedthroughs
+"""
+
+import argparse
+import sys
+from pathlib import Path
+
+from .errors import AbutError
+from .frontend import load_design
+from .planner import Plan, plan_feedthroughs
+from .rewrite import rewrite, write_outputs
+from .routes import load_routes
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="abut", description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def add_common(p: argparse.ArgumentParser) -> None:
+        p.add_argument("-r", "--routes", type=Path, required=True, help="routes TOML file")
+        p.add_argument("--top", help="top module (default: `top` from the routes file)")
+        p.add_argument("sources", nargs="+", type=Path, help="SystemVerilog source files")
+
+    add_common(sub.add_parser("plan", help="show the feedthroughs the routes need"))
+    route = sub.add_parser("route", help="write the design with feedthroughs inserted")
+    add_common(route)
+    route.add_argument("-o", "--out", type=Path, required=True, help="output directory")
+
+    args = parser.parse_args(argv)
+    try:
+        return _run(args)
+    except AbutError as e:
+        print(f"abut: error: {e}", file=sys.stderr)
+        return 2
+
+
+def _run(args: argparse.Namespace) -> int:
+    spec = load_routes(args.routes)
+    design = load_design(args.sources, args.top or spec.top)
+
+    plan = plan_feedthroughs(design, spec)
+    _report(plan)
+    if args.command == "route":
+        for path in write_outputs(rewrite(design, plan), args.out):
+            print(f"wrote {path}")
+    return 0
+
+
+def _report(plan: Plan) -> None:
+    for route in plan.routes:
+        for sink, path in route.paths.items():
+            print(f"{route.net}: {' -> '.join(path)}")
+    for ft in plan.feedthroughs:
+        print(f"  feedthrough in {ft.instance} ({ft.module}): {ft.in_port} -> {ft.out_port}, "
+              f"{ft.width} bit(s)")
+    print(f"{len(plan.feedthroughs)} feedthrough(s)")

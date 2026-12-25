@@ -1,2 +1,36 @@
 # abut
-An open source eda tool for organizing feedthroughs for abutment-based floorplaning.
+An open source eda tool for adding feedthroughs to SystemVerilog designs.
+
+`abut` reads a SystemVerilog design and a routes file that says which blocks
+each net should pass through. It adds the feedthrough ports to those blocks,
+rewires the top module, and writes the edited RTL:
+
+```toml
+top = "top"
+
+[[route]]
+net = "a_to_d"
+via = ["u_b"]
+```
+
+`abut` does not place blocks or choose paths. Taking them from open source
+placement and pin assignment tools is a possible future addition.
+
+## Quick start
+
+Requires Python 3.14 or later.
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -e '.[dev]'
+
+cd examples/grid2x2
+../../.venv/bin/abut plan  -r routes.toml rtl/*.sv          # a_to_d: u_a -> u_b -> u_d
+../../.venv/bin/abut route -r routes.toml -o out rtl/*.sv   # writes the edited RTL to out/
+```
+
+Run the tests with `.venv/bin/pytest`. If [Verilator](https://verilator.org) 5
+and a C++ compiler are installed, they also lint the routed RTL and check that it
+simulates like the original; without Verilator those tests are skipped.
+
+See [docs/](docs/README.md) for documentation and design decisions.
