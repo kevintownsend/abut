@@ -6,8 +6,6 @@ its child instances and the nets that connect them. Each element keeps the
 source locations the rewriter needs to edit the original text.
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path

@@ -1,7 +1,5 @@
 """Planner cases beyond the 2x2 example, and the errors for unsupported cases."""
 
-from __future__ import annotations
-
 import pytest
 
 from abut.check import check_abutment

@@ -1,7 +1,5 @@
 """The MVP: route a_to_d from u_a to u_d through u_b in a 2x2 grid."""
 
-from __future__ import annotations
-
 import tomllib
 
 import pytest

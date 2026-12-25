@@ -6,8 +6,6 @@ macros, `ifdef`s) comes through unchanged. Regenerating the files from the
 elaborated design would lose all of that.
 """
 
-from __future__ import annotations
-
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path

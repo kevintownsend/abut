@@ -7,8 +7,6 @@ richer geometry (rectangles of any size, pins on edges) can replace the grid
 without changing the planner.
 """
 
-from __future__ import annotations
-
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path

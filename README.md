@@ -8,7 +8,7 @@ writes the edited RTL.
 
 ## Quick start
 
-Requires Python 3.11 or later.
+Requires Python 3.14 or later.
 
 ```sh
 python3 -m venv .venv

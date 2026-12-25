@@ -14,18 +14,14 @@ concurrency:
 
 jobs:
   python:
-    name: Python ${{ matrix.python }}
+    name: Python 3.14
     runs-on: ubuntu-26.04
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ["3.11", "3.14"]  # the oldest supported, and the newest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: ${{ matrix.python }}
+          python-version: "3.14"
       - run: python -m pip install -e '.[dev]'
       - run: python -m pytest --ignore=tests/test_verilator.py
 

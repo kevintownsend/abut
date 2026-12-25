@@ -4,8 +4,6 @@ The other tests follow connectivity by abut's own port names, so they would
 not notice a feedthrough whose `assign` is wrong. These compare behavior.
 """
 
-from __future__ import annotations
-
 import shutil
 import subprocess
 import tomllib

@@ -5,8 +5,6 @@ which gives resolved port directions, widths and parameter values, and keeps
 exact source ranges for every piece of syntax, which the rewriter needs.
 """
 
-from __future__ import annotations
-
 from collections import Counter
 from pathlib import Path
 

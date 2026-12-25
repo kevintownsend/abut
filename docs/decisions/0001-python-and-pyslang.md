@@ -26,7 +26,7 @@ probably geometry and optimization.
 
 ## Decision
 
-Python 3.11+, pyslang for the frontend, networkx for graphs. Only
+Python 3.14+, pyslang for the frontend, networkx for graphs. Only
 `frontend.py` imports pyslang; the rest works on `abut.model`.
 
 ## Consequences

@@ -5,8 +5,6 @@ does not edit any source; the rewriter applies the plan. Keeping the two apart
 lets a plan be reported, checked or serialized before anything is written.
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass, field
 
 import networkx as nx

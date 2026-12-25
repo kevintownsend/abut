@@ -1,7 +1,5 @@
 """Check that a design obeys its floorplan: every net joins abutting blocks only."""
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 
 from .floorplan import Floorplan

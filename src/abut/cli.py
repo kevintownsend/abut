@@ -5,8 +5,6 @@
     abut check -f floorplan.toml rtl/*.sv            check that every net abuts
 """
 
-from __future__ import annotations
-
 import argparse
 import sys
 from pathlib import Path
