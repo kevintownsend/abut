@@ -12,6 +12,10 @@ the project depends on it having a precise meaning.
 : A signal path that crosses a block without being used by it, so that two
   blocks which do not share an edge can still be connected.
 
+**Group**
+: Instances of a module that share one layout, and so one copy of the module's
+  RTL. See [decision 0005](decisions/0005-repeated-modules.md).
+
 **Route**
 : The blocks a net passes through, in order, on its way from its driver to one
   or more of its sinks. Each block on a route gets one feedthrough.

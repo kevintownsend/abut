@@ -11,8 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .errors import AbutError
-from .model import Design
-from .planner import Plan
+from .model import Design, ModuleDef, Span
+from .planner import Layout, Plan, feedthrough_ports
 
 
 @dataclass(frozen=True)
@@ -27,41 +27,29 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
     sources = {f: f.read_bytes() for f in design.files}
     edits: dict[Path, list[Edit]] = defaultdict(list)
 
-    by_module = defaultdict(list)
-    by_instance = defaultdict(list)
-    for ft in plan.feedthroughs:
-        by_module[ft.module].append(ft)
-        by_instance[ft.instance].append(ft)
-
-    # 1. Add the feedthrough ports and pass-through assignments to each module.
-    for name, fts in by_module.items():
-        module = design.modules[name]
-        file = _editable(module.file, f"module `{name}`")
-        text = sources[file]
-        if module.ports_close is None:
-            raise AbutError(
-                f"module `{name}` needs a feedthrough but has no ANSI port list "
-                "(`module {name} (input ..., output ...);`); other styles are not supported yet"
-            )
-        indent = _indent_at(text, module.ports_end or module.endmodule)
-        decls = []
-        for ft in fts:
-            decls.append(f"{indent}input  {_logic(ft.width)}{ft.in_port}")
-            decls.append(f"{indent}output {_logic(ft.width)}{ft.out_port}")
-        if module.ports_end is not None:
-            edits[file].append(
-                Edit(module.ports_end, module.ports_end, ",\n" + ",\n".join(decls))
+    # 1. Add the feedthroughs to each module, or to a copy of it.
+    copies: dict[str, list[str]] = defaultdict(list)
+    for layout in plan.layouts:
+        if not (layout.is_copy or layout.feedthroughs):
+            continue
+        module = design.modules[layout.module]
+        editable = module.can_copy or not layout.is_copy
+        file = _editable(module.file if editable else None, f"module `{module.name}`")
+        module_edits = _feedthrough_edits(module, layout, plan, sources[file])
+        if layout.is_copy:
+            module_edits += [Edit(start, end, layout.name) for start, end in module.name_spans]
+            shifted = [Edit(e.start - module.start, e.end - module.start, e.text)
+                       for e in module_edits]
+            text = _apply(file, sources[file][module.start : module.end], shifted).decode()
+            copies[module.name].append(
+                f"\n\n// abut: copy of {module.name} for {', '.join(layout.instances)}\n{text}"
             )
         else:
-            edits[file].append(
-                Edit(module.ports_close, module.ports_close, "\n" + ",\n".join(decls) + "\n")
-            )
-        body = "".join(
-            f"\n{indent}// abut: feedthrough for {ft.net}\n"
-            f"{indent}assign {ft.out_port} = {ft.in_port};\n"
-            for ft in fts
-        )
-        edits[file].append(Edit(module.endmodule, module.endmodule, body))
+            edits[file] += module_edits
+    for name, texts in copies.items():
+        module = design.modules[name]
+        at = _after_line_comment(sources[module.file], module.end)
+        edits[module.file].append(Edit(at, at, "".join(texts)))
 
     # 2. Declare the new nets in the top module.
     if plan.new_nets:
@@ -74,21 +62,39 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
             Edit(design.decl_insert, design.decl_insert, "".join(lines) + "\n")
         )
 
-    # 3. Connect the feedthrough ports on each instance.
-    for name, fts in by_instance.items():
-        inst = design.instances[name]
-        if inst.uses_ordered_ports:
-            raise AbutError(
-                f"instance {name} connects its ports by position; abut needs named "
-                "connections (`.port(net)`) to add feedthrough ports"
-            )
-        conns = []
-        for ft in fts:
-            conns.append(f".{ft.in_port}({ft.in_net})")
-            conns.append(f".{ft.out_port}({ft.out_net})")
-        sep = ", " if inst.has_connections else ""
-        file = _editable(inst.file, f"instance {name}")
-        edits[file].append(Edit(inst.close_paren, inst.close_paren, sep + ", ".join(conns)))
+    # 3. Point each instance at its module, and connect its feedthrough ports.
+    used = {(ft.instance, ft.name): ft for ft in plan.feedthroughs}
+    renamed: dict[Span, str] = {}
+    for layout in plan.layouts:
+        for name in layout.instances:
+            inst = design.instances[name]
+            if layout.is_copy:
+                file = _editable(inst.module_name.file, f"the module name of instance {name}")
+                if inst.module_name not in renamed:
+                    edits[file].append(
+                        Edit(inst.module_name.start, inst.module_name.end, layout.name)
+                    )
+                if renamed.setdefault(inst.module_name, layout.name) != layout.name:
+                    raise AbutError(
+                        f"instance {name} is declared in one statement with an instance that is "
+                        "in another group; declare them in separate statements"
+                    )
+            if not layout.feedthroughs:
+                continue
+            if inst.uses_ordered_ports:
+                raise AbutError(
+                    f"instance {name} connects its ports by position; abut needs named "
+                    "connections (`.port(net)`) to add feedthrough ports"
+                )
+            conns = []
+            for feedthrough in layout.feedthroughs:
+                in_port, out_port = feedthrough_ports(feedthrough)
+                ft = used.get((name, feedthrough))
+                conns.append(f".{in_port}({ft.in_net if ft else "'0"})")
+                conns.append(f".{out_port}({ft.out_net if ft else ''})")
+            sep = ", " if inst.has_connections else ""
+            file = _editable(inst.file, f"instance {name}")
+            edits[file].append(Edit(inst.close_paren, inst.close_paren, sep + ", ".join(conns)))
 
     # 4. Move each sink beyond a feedthrough onto the feedthrough's output.
     for rc in plan.reconnects:
@@ -100,6 +106,35 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
         edits[file].append(Edit(conn.expr.start, conn.expr.end, conn.template.format(rc.new_net)))
 
     return {f: _apply(f, sources[f], edits.get(f, [])).decode() for f in design.files}
+
+
+def _feedthrough_edits(module: ModuleDef, layout: Layout, plan: Plan, text: bytes) -> list[Edit]:
+    """Add a layout's feedthrough ports and pass-through assignments to its module."""
+    if not layout.feedthroughs:
+        return []
+    if module.ports_close is None:
+        raise AbutError(
+            f"module `{module.name}` needs a feedthrough but has no ANSI port list "
+            f"(`module {module.name} (input ..., output ...);`); other styles are not supported yet"
+        )
+    indent = _indent_at(text, module.ports_end or module.endmodule)
+    decls = []
+    body = ""
+    for name, width in layout.feedthroughs.items():
+        in_port, out_port = feedthrough_ports(name)
+        decls.append(f"{indent}input  {_logic(width)}{in_port}")
+        decls.append(f"{indent}output {_logic(width)}{out_port}")
+        nets = sorted({ft.net for ft in plan.feedthroughs
+                       if ft.name == name and ft.instance in layout.instances})
+        body += (
+            f"\n{indent}// abut: feedthrough for {', '.join(nets)}\n"
+            f"{indent}assign {out_port} = {in_port};\n"
+        )
+    if module.ports_end is not None:
+        ports = Edit(module.ports_end, module.ports_end, ",\n" + ",\n".join(decls))
+    else:
+        ports = Edit(module.ports_close, module.ports_close, "\n" + ",\n".join(decls) + "\n")
+    return [ports, Edit(module.endmodule, module.endmodule, body)]
 
 
 def write_outputs(new_text: dict[Path, str], out_dir: Path) -> list[Path]:
@@ -127,6 +162,14 @@ def _apply(path: Path, text: bytes, edits: list[Edit]) -> bytes:
     for e in ordered:
         text = text[: e.start] + e.text.encode() + text[e.end :]
     return text
+
+
+def _after_line_comment(text: bytes, offset: int) -> int:
+    """`offset`, or the end of its line if only a `//` comment follows it there."""
+    end = text.find(b"\n", offset)
+    end = len(text) if end < 0 else end
+    rest = text[offset:end].strip()
+    return end if rest.startswith(b"//") else offset
 
 
 def _editable(file: Path | None, what: str) -> Path:

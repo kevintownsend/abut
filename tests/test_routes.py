@@ -22,6 +22,18 @@ def test_defaults_to_all_sinks():
     ({"top": "top", "route": [{"net": "n", "via": ["u_f", "u_f"]}]}, "twice"),
     ({"top": "top", "route": [{"net": "n", "via": ["u_f"], "to": []}]}, "`to` must list"),
     ({"top": "top", "route": [{"net": "n", "via": ["u_f"], "too": ["u_t"]}]}, "unknown key.*too"),
+    ({"top": "top", "route": [{"net": "n", "via": ["u_f"], "feedthrough": "a b"}]}, "identifier"),
+    ({"top": "top", "module": {"name": "m"}}, r"\[\[module\]\] tables"),
+    ({"top": "top", "module": [{"layout": "shared"}]}, "needs a `name`"),
+    ({"top": "top", "module": [{"name": "m"}]}, "either `layout` or `groups`"),
+    ({"top": "top", "module": [{"name": "m", "layout": "shared", "groups": []}]}, "either"),
+    ({"top": "top", "module": [{"name": "m", "layout": "both"}]}, '"shared" or "unique"'),
+    ({"top": "top", "module": [{"name": "m", "layout": "shared"}] * 2}, "more than one"),
+    ({"top": "top", "module": [{"name": "m", "layout": "shared", "x": 1}]}, "unknown key.*x"),
+    ({"top": "top", "module": [{"name": "m", "groups": []}]}, "must be a list"),
+    ({"top": "top", "module": [{"name": "m", "groups": [{"name": "1a", "instances": ["u"]}]}]},
+     "identifier"),
+    ({"top": "top", "module": [{"name": "m", "groups": [{"name": "a"}]}]}, "must list its"),
 ])
 def test_malformed(data, message):
     with pytest.raises(AbutError, match=message):

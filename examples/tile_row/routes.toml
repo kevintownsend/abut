@@ -1,0 +1,53 @@
+# A row of four identical tiles that keep one layout:
+#
+#   u_ctrl  u_t0  u_t1  u_t2  u_t3  u_collect
+#
+# Each tile is crossed by three nets, but not the same three. Naming the
+# feedthroughs lets different nets use the same one in different tiles, so the
+# tile needs only three. All of them carry signals from left to right:
+#
+#            u_t0   u_t1   u_t2   u_t3
+#   east0    cmd1   res0   res0   res0
+#   east1    cmd2   cmd2   res1   res1
+#   east2    cmd3   cmd3   cmd3   res2
+#
+# To see what the alternatives cost, run `abut plan` after
+#   - removing the `feedthrough` lines: the tile gets one feedthrough per net,
+#     six in all, and each instance leaves three unused;
+#   - also changing `layout` to "unique": nothing is unused, but there are four
+#     tiles to place and route.
+top = "top"
+
+[[module]]
+name = "tile"
+layout = "shared"
+
+[[route]]
+net = "cmd1"
+via = ["u_t0"]
+feedthrough = "east0"
+
+[[route]]
+net = "cmd2"
+via = ["u_t0", "u_t1"]
+feedthrough = "east1"
+
+[[route]]
+net = "cmd3"
+via = ["u_t0", "u_t1", "u_t2"]
+feedthrough = "east2"
+
+[[route]]
+net = "res0"
+via = ["u_t1", "u_t2", "u_t3"]
+feedthrough = "east0"
+
+[[route]]
+net = "res1"
+via = ["u_t2", "u_t3"]
+feedthrough = "east1"
+
+[[route]]
+net = "res2"
+via = ["u_t3"]
+feedthrough = "east2"

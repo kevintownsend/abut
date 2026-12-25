@@ -11,9 +11,9 @@ REPO = Path(__file__).resolve().parent.parent
 EXAMPLES = REPO / "examples"
 
 
-def routes(*entries: dict) -> dict:
+def routes(*entries: dict, modules: tuple[dict, ...] = ()) -> dict:
     """The contents of a routes file for module `top`."""
-    return {"top": "top", "route": list(entries)}
+    return {"top": "top", "route": list(entries), "module": list(modules)}
 
 
 def route_to(sources: list[Path], routes: dict, out: Path):

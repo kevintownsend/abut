@@ -50,14 +50,14 @@ def _run(args: argparse.Namespace) -> int:
     )
 
     plan = plan_feedthroughs(design, spec)
-    _report(plan)
+    _report(plan, [choice.name for choice in spec.modules])
     if args.command == "route":
         for path in write_outputs(rewrite(design, plan), args.out):
             print(f"wrote {path}")
     return 0
 
 
-def _report(plan: Plan) -> None:
+def _report(plan: Plan, repeated: list[str]) -> None:
     for route in plan.routes:
         for sink, path in route.paths.items():
             print(f"{route.net}: {' -> '.join(path)}")
@@ -66,4 +66,12 @@ def _report(plan: Plan) -> None:
     for ft in plan.feedthroughs:
         print(f"  feedthrough in {ft.instance} ({ft.module}): {ft.in_port} -> {ft.out_port}, "
               f"{ft.width} bit(s)")
+    for module in repeated:
+        layouts = [x for x in plan.layouts if x.module == module]
+        count = sum(len(x.instances) for x in layouts)
+        print(f"module {module}: {len(layouts)} layout(s) for {count} instance(s)")
+        for layout in layouts:
+            print(f"  {layout.name}: {', '.join(layout.instances)}")
+            for instance, names in plan.unused(layout).items():
+                print(f"    unused in {instance}: {', '.join(names)}")
     print(f"{len(plan.feedthroughs)} feedthrough(s)")

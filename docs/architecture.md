@@ -32,6 +32,42 @@ For net `a_to_d` from `u_a` to `u_d` through `u_b` (module `b`):
 The routes of a net with several sinks form a tree, so a block that several of
 them pass through gets one feedthrough, not one per sink.
 
+A route can give its feedthroughs another name than the net's, with
+`feedthrough = "east0"`. The ports are then `ft_east0_in` and `ft_east0_out`.
+
+## Repeated modules
+
+Adding a feedthrough to a module changes all its instances. If a module has several,
+a `[[module]]` entry in the routes file says which of them share a layout
+([decision 0005](decisions/0005-repeated-modules.md)):
+
+```toml
+[[module]]
+name = "tile"
+layout = "shared"    # one module for all instances
+# layout = "unique"  # one copy per instance, named tile__<instance>
+# groups = [         # one module per group, named after the group
+#     { name = "tile_edge", instances = ["u_t0", "u_t3"] },
+#     { name = "tile_mid",  instances = ["u_t1", "u_t2"] },
+# ]
+```
+
+- A group's module has every feedthrough that any of its instances needs. Where an
+  instance does not use one, its input is tied to 0 and its output is left open.
+- Different nets can use the same named feedthrough in different instances, so that
+  the module needs fewer. Only do this if the nets cross the block between the same
+  sides; `abut` cannot check that.
+- Copies follow the original module in the same file. Verilator's `-Wall` reports
+  them (`DECLFILENAME`), and the open outputs (`PINCONNECTEMPTY`).
+- `abut plan` reports the layouts of each module and what each instance leaves unused.
+
+[examples/tile_row](../examples/tile_row/routes.toml) is a row of four tiles that
+share one layout and three feedthroughs.
+
+**Tiles that share a layout need a gap between them,** wide enough for short wires
+between facing pins. With no gap, pins that touch are connected whatever the netlist
+says, and `abut` does not check for this.
+
 ## Current limits
 
 Each of these stops with an error that names the limit, not wrong output.
@@ -40,8 +76,11 @@ Each of these stops with an error that names the limit, not wrong output.
   opaque.
 - Port connections must be plain net names (`.p(n)`) or constants; slices and
   concatenations are rejected.
-- A module that needs a feedthrough must have one instance (no
-  uniquification yet) and an ANSI port list.
+- A module that needs a feedthrough must have an ANSI port list.
+- Instances that get different copies of a module must be declared in separate
+  statements, not `tile u_t0 (...), u_t1 (...);`.
+- A module that also has instances below the top's direct children can get
+  feedthroughs only in copies, because editing it would change those instances too.
 - Nets that touch a top-level port, `inout`s, and nets with several drivers
   cannot be routed.
 - Text that comes from a macro or an included file cannot be edited.
