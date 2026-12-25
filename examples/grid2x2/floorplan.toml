@@ -1,0 +1,18 @@
+# A 2x2 grid. Instances in cells that share an edge abut.
+#
+#          col 0   col 1
+#   row 0   u_a     u_b
+#   row 1   u_c     u_d
+top = "top"
+
+[placement]
+u_a = { row = 0, col = 0 }
+u_b = { row = 0, col = 1 }
+u_c = { row = 1, col = 0 }
+u_d = { row = 1, col = 1 }
+
+# u_a and u_d do not abut. Both u_b and u_c give a shortest path between
+# them; send a_to_d through u_b.
+[[route]]
+net = "a_to_d"
+via = ["u_b"]
