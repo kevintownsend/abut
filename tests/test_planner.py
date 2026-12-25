@@ -127,3 +127,129 @@ def test_design_errors_are_reported(write_sv):
     sources = write_sv(top="module top (); undeclared u_x (); endmodule")
     with pytest.raises(AbutError, match="errors"):
         load_design(sources, "top")
+
+
+# Reads and drivers that are not ports of the top module's direct children.
+OTHER_READS = [
+    "assign x = n;",
+    "wire y = n;",
+    "always_comb x = n;",
+    "if (1) begin : g\n sink u_g (.i(n)); end",
+    "for (genvar i = 0; i < 2; i++) begin : g\n sink u_g (.i(n)); end",
+    "peek u_p ();",
+    "always_comb v[n] = 1'b1;",
+]
+PEEK = "module peek ();\n    wire q = top.n;\nendmodule\n"
+
+
+def top_with(extra: str) -> str:
+    return f"""module top ();
+    logic n, x;
+    logic [1:0] v;
+    source u_s (.o(n));
+    empty  u_f ();
+    sink   u_t (.i(n));
+    {extra}
+endmodule
+"""
+
+
+@pytest.mark.parametrize("extra", OTHER_READS)
+def test_reads_abut_cannot_reroute(write_sv, extra):
+    sources = write_sv(top=top_with(extra), source=SOURCE, sink=SINK, empty=EMPTY, peek=PEEK)
+    place = ("peek.sv:2" if "peek" in extra else "top.sv:8" if "\n" in extra else "top.sv:7")
+    plan_error(sources, {"net": "n", "via": ["u_f"]}, match=f"is read at {place}, which")
+
+    # Naming the sinks accepts that the other reads stay on the original net.
+    plan = plan_feedthroughs(
+        load_design(sources, "top"),
+        parse_routes(routes({"net": "n", "via": ["u_f"], "to": ["u_t"]})),
+    )
+    assert plan.routes[0].not_rerouted == [place]
+    assert [r.instance for r in plan.reconnects] == ["u_t"]
+
+
+def test_only_unreachable_sinks(write_sv):
+    top = top_with("assign x = n;").replace("sink   u_t (.i(n));", "")
+    sources = write_sv(top=top, source=SOURCE, empty=EMPTY)
+    plan_error(sources, {"net": "n", "via": ["u_f"]}, match="no sinks to route to: it is read at")
+
+
+@pytest.mark.parametrize("extra", [
+    "assign n = x;",
+    "assign {x, n} = 2'b0;",
+    "if (1) begin : g source u_g (.o(n)); end",
+])
+def test_drivers_outside_direct_children(write_sv, extra):
+    top = top_with(extra).replace("logic n, x;", "wire n, x;")
+    sources = write_sv(top=top, source=SOURCE, sink=SINK, empty=EMPTY)
+    plan_error(sources, {"net": "n", "via": ["u_f"], "to": ["u_t"]}, match="is driven at top.sv:7")
+
+
+def test_unrelated_uses_are_ignored(write_sv):
+    """Other nets, shadowing names and generate branches not taken do not count."""
+    extra = """
+    assign x = v[0];
+    if (0) begin : g sink u_g (.i(n)); end
+    if (1) begin : h logic n; assign n = 1'b0; wire y = n; end
+    """
+    sources = write_sv(top=top_with(extra), source=SOURCE, sink=SINK, empty=EMPTY)
+    plan = plan_feedthroughs(
+        load_design(sources, "top"), parse_routes(routes({"net": "n", "via": ["u_f"]})))
+    assert plan.routes[0].not_rerouted == []
+
+
+IMPLICIT = """module top ();
+    logic n, k;
+    source u_s (.o(n));
+    source u_k (.o(k));
+    empty  u_f ();
+    named  u_t ({});
+endmodule
+"""
+NAMED = "module named (input logic n, input logic k);\nendmodule\n"
+
+
+@pytest.mark.parametrize("before, after", [
+    (".n, .k", ".n(n__ft_u_f), .k"),
+    (".k, .n", ".k, .n(n__ft_u_f)"),
+    (".*", ".*, .n(n__ft_u_f)"),
+    (".k(k), .*", ".k(k), .*, .n(n__ft_u_f)"),
+    (".*, .n", ".*, .n(n__ft_u_f)"),
+    (".*, .n(n)", ".*, .n(n__ft_u_f)"),
+    (".n(n), .*", ".n(n__ft_u_f), .*"),
+])
+def test_implicit_connections(write_sv, tmp_path, before, after):
+    sources = write_sv(top=IMPLICIT.format(before), source=SOURCE, named=NAMED, empty=EMPTY)
+    # route_to elaborates the result, so invalid output fails here.
+    _, written, out = route_to(sources, routes({"net": "n", "via": ["u_f"]}), tmp_path / "out")
+    assert f"u_t ({after});" in written[0].read_text()
+    assert trace_to_source(out, "u_t", "n") == ("u_s", "o")
+    assert trace_to_source(out, "u_t", "k") == ("u_k", "o")
+
+
+def test_two_nets_rerouted_on_a_wildcard(write_sv, tmp_path):
+    sources = write_sv(top=IMPLICIT.format(".*"), source=SOURCE, named=NAMED, empty=EMPTY)
+    spec = routes({"net": "n", "via": ["u_f"]}, {"net": "k", "via": ["u_f"]})
+    _, _, out = route_to(sources, spec, tmp_path / "out")
+    assert trace_to_source(out, "u_t", "n") == ("u_s", "o")
+    assert trace_to_source(out, "u_t", "k") == ("u_k", "o")
+
+
+def test_feedthrough_in_a_block_with_a_wildcard(write_sv, tmp_path):
+    """The block carries n through, and its own k arrives through another block."""
+    top = """module top ();
+    logic n, k;
+    source u_s (.o(n));
+    source u_k (.o(k));
+    empty  u_f ();
+    other  u_g (.*);
+    sink   u_t (.i(n));
+endmodule
+"""
+    other = "module other (input logic k);\nendmodule\n"
+    sources = write_sv(top=top, source=SOURCE, sink=SINK, empty=EMPTY, other=other)
+    spec = routes({"net": "n", "via": ["u_g"]}, {"net": "k", "via": ["u_f"]})
+    _, _, out = route_to(sources, spec, tmp_path / "out")
+    assert trace_to_source(out, "u_t", "i") == ("u_s", "o")
+    assert trace_to_source(out, "u_g", "k") == ("u_k", "o")

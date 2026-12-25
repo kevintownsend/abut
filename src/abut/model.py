@@ -3,7 +3,8 @@
 The model is independent of pyslang: the frontend fills it in, and nothing
 downstream of the frontend imports pyslang. It describes the top module only:
 its child instances and the nets that connect them. Each element keeps the
-source locations the rewriter needs to edit the original text.
+source locations the rewriter needs to edit the original text. A `file` of None
+means the text comes from a macro or an included file, so it cannot be edited.
 """
 
 from dataclasses import dataclass, field
@@ -21,7 +22,7 @@ class Direction(Enum):
 class Span:
     """A byte range [start, end) in a source file."""
 
-    file: Path
+    file: Path | None
     start: int
     end: int
 
@@ -34,7 +35,12 @@ class Connection:
     port: str
     direction: Direction
     width: int
-    expr: Span  # the connection's expression, e.g. `a_to_d` in `.from_a(a_to_d)`
+    # To connect another net, write its name, formatted with `template`, over `expr`:
+    #   .p(n)  replace the expression `n`
+    #   .p     insert `(net)` after the name
+    #   .*     insert `, .p(net)` at the end of the list; it takes precedence over `.*`
+    expr: Span
+    template: str = "{}"
 
 
 @dataclass
@@ -45,6 +51,11 @@ class Net:
     width: int
     is_top_port: bool
     connections: list[Connection] = field(default_factory=list)
+    # Where anything but a port of a direct child instance uses the net: logic in
+    # the top module, instances in generate blocks, hierarchical references.
+    # Each is a `file:line` for messages; the rewriter cannot move these.
+    other_reads: list[str] = field(default_factory=list)
+    other_drivers: list[str] = field(default_factory=list)
 
     @property
     def drivers(self) -> list[Connection]:
@@ -60,7 +71,7 @@ class ModuleDef:
     """A module definition, with the places a feedthrough is inserted."""
 
     name: str
-    file: Path
+    file: Path | None
     port_names: set[str]
     ports_end: int | None  # end of the last ANSI port, None if no ANSI ports
     ports_close: int | None  # the `)` closing the port list
@@ -74,7 +85,7 @@ class Instance:
 
     name: str
     module: str
-    file: Path
+    file: Path | None
     close_paren: int  # the `)` closing its port connections
     has_connections: bool
     uses_ordered_ports: bool
@@ -83,7 +94,7 @@ class Instance:
 @dataclass
 class Design:
     top: str
-    top_file: Path
+    top_file: Path | None
     decl_insert: int  # where new top-level net declarations go
     instances: dict[str, Instance]
     modules: dict[str, ModuleDef]

@@ -148,3 +148,18 @@ def test_shared_feedthrough_for_two_sinks(write_sv, tmp_path):
     sources = write_sv(top=dedent(top), counter=COUNTER, register=REGISTER, empty=EMPTY)
     spec = routes({"net": "n", "via": ["u_f"]})
     assert_same_behavior(sources, spec, {"q1": 8, "q2": 8}, ["u_f"], tmp_path)
+
+
+@pytest.mark.parametrize("connections", [".clk, .i, .q", ".*"])
+def test_implicit_connections(connections, write_sv, tmp_path):
+    top = f"""
+    module top (input logic clk, output logic [7:0] q);
+        logic [7:0] i;
+        counter  #(8) u_s (.clk, .o(i));
+        empty         u_f ();
+        register #(8) u_t ({connections});
+    endmodule
+    """
+    sources = write_sv(top=dedent(top), counter=COUNTER, register=REGISTER, empty=EMPTY)
+    spec = routes({"net": "i", "via": ["u_f"]})
+    assert_same_behavior(sources, spec, {"q": 8}, ["u_f"], tmp_path)

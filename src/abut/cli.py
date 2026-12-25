@@ -22,12 +22,17 @@ def main(argv: list[str] | None = None) -> int:
     def add_common(p: argparse.ArgumentParser) -> None:
         p.add_argument("-r", "--routes", type=Path, required=True, help="routes TOML file")
         p.add_argument("--top", help="top module (default: `top` from the routes file)")
+        p.add_argument("-I", "--include-dir", type=Path, action="append", default=[],
+                       metavar="DIR", help="search DIR for `include files (repeatable)")
+        p.add_argument("-D", "--define", action="append", default=[], metavar="NAME[=VALUE]",
+                       help="define a preprocessor macro (repeatable)")
         p.add_argument("sources", nargs="+", type=Path, help="SystemVerilog source files")
 
     add_common(sub.add_parser("plan", help="show the feedthroughs the routes need"))
     route = sub.add_parser("route", help="write the design with feedthroughs inserted")
     add_common(route)
-    route.add_argument("-o", "--out", type=Path, required=True, help="output directory")
+    # --out-dir is the name OpenROAD-flow-scripts uses; see docs/openroad.md.
+    route.add_argument("-o", "--out", "--out-dir", type=Path, required=True, help="output directory")
 
     args = parser.parse_args(argv)
     try:
@@ -39,7 +44,10 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run(args: argparse.Namespace) -> int:
     spec = load_routes(args.routes)
-    design = load_design(args.sources, args.top or spec.top)
+    design = load_design(
+        args.sources, args.top or spec.top,
+        include_dirs=args.include_dir, defines=args.define,
+    )
 
     plan = plan_feedthroughs(design, spec)
     _report(plan)
@@ -53,6 +61,8 @@ def _report(plan: Plan) -> None:
     for route in plan.routes:
         for sink, path in route.paths.items():
             print(f"{route.net}: {' -> '.join(path)}")
+        if route.not_rerouted:
+            print(f"  not rerouted: {route.net} is still read at {', '.join(route.not_rerouted)}")
     for ft in plan.feedthroughs:
         print(f"  feedthrough in {ft.instance} ({ft.module}): {ft.in_port} -> {ft.out_port}, "
               f"{ft.width} bit(s)")
