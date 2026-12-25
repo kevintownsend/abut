@@ -1,17 +1,15 @@
-"""Plan feedthroughs: decide which blocks each non-abutting net passes through.
+"""Plan feedthroughs: turn the requested routes into ports, nets and reconnections.
 
-The planner only reads the design and the floorplan and returns a Plan. It
-does not edit any source; the rewriter applies the plan. Keeping the two apart
+The planner only reads the design and the routes and returns a Plan. It does
+not edit any source; the rewriter applies the plan. Keeping the two apart
 lets a plan be reported, checked or serialized before anything is written.
 """
 
 from dataclasses import dataclass, field
 
-import networkx as nx
-
 from .errors import AbutError
-from .floorplan import Floorplan
 from .model import Design, Direction, Net
+from .routes import Route, RouteSpec
 
 
 @dataclass(frozen=True)
@@ -51,11 +49,6 @@ class Plan:
     feedthroughs: list[Feedthrough] = field(default_factory=list)
     reconnects: list[Reconnect] = field(default_factory=list)
     new_nets: dict[str, int] = field(default_factory=dict)  # name -> width
-    skipped: dict[str, str] = field(default_factory=dict)  # net -> reason
-
-    @property
-    def is_empty(self) -> bool:
-        return not self.feedthroughs
 
 
 def feedthrough_ports(net: str) -> tuple[str, str]:
@@ -66,88 +59,95 @@ def feedthrough_net(net: str, instance: str) -> str:
     return f"{net}__ft_{instance}"
 
 
-def plan_feedthroughs(design: Design, floorplan: Floorplan) -> Plan:
-    check_placement(design, floorplan)
-    graph = floorplan.adjacency()
+def plan_feedthroughs(design: Design, spec: RouteSpec) -> Plan:
+    if spec.top != design.top:
+        raise AbutError(f"the routes are for top `{spec.top}`, design top is `{design.top}`")
+    by_net: dict[str, list[Route]] = {}
+    for route in spec.routes:
+        by_net.setdefault(route.net, []).append(route)
+
     plan = Plan()
-
-    for name in sorted(design.nets):
-        net = design.nets[name]
-        reason = skip_reason(net)
-        if reason:
-            plan.skipped[name] = reason
-            continue
-        if name in floorplan.routes:
-            via = floorplan.routes[name].via
-        else:
-            via = []
-        _route_net(design, graph, net, via, plan)
-
-    for name in floorplan.routes:
+    for name in sorted(by_net):
         if name not in design.nets:
-            raise AbutError(f"floorplan routes net `{name}`, which is not in the top module")
+            raise AbutError(f"net `{name}` is not in the top module")
+        net = design.nets[name]
+        reason = unroutable_reason(net)
+        if reason:
+            raise AbutError(f"net `{name}` cannot be routed: it {reason}")
+        _route_net(design, net, by_net[name], plan)
     return plan
 
 
-def check_placement(design: Design, floorplan: Floorplan) -> None:
-    if floorplan.top != design.top:
-        raise AbutError(f"floorplan is for top `{floorplan.top}`, design top is `{design.top}`")
-    unplaced = sorted(set(design.instances) - set(floorplan.placements))
-    if unplaced:
-        raise AbutError(f"instances not placed in the floorplan: {', '.join(unplaced)}")
-    unknown = sorted(set(floorplan.placements) - set(design.instances))
-    if unknown:
-        raise AbutError(f"floorplan places instances not in the design: {', '.join(unknown)}")
-
-
-def skip_reason(net: Net) -> str | None:
-    """Why a net is left alone, or None if it should be routed."""
+def unroutable_reason(net: Net) -> str | None:
+    """Why a net cannot take a feedthrough, or None if it can."""
     if any(c.direction is Direction.INOUT for c in net.connections):
         return "has inout connections (not supported yet)"
     if net.is_top_port:
-        return "connects to a top-level port (top-level pin placement is not modeled yet)"
-    if not net.connections:
-        return "has no instance connections"
+        return "connects to a top-level port (not supported yet)"
     if len(net.drivers) != 1:
         return f"has {len(net.drivers)} instance drivers (expected 1)"
     return None
 
 
-def _route_net(design: Design, graph: nx.Graph, net: Net, via: list[str], plan: Plan) -> None:
+def _paths(design: Design, net: Net, routes: list[Route]) -> dict[str, list[str]]:
+    """The instances each routed sink's signal passes through, driver and sink included."""
     driver = net.drivers[0].instance
+    sinks = {s.instance for s in net.sinks} - {driver}
+    if not sinks:
+        raise AbutError(f"net `{net.name}` has no sinks to route to")
     paths: dict[str, list[str]] = {}
-    for sink in net.sinks:
-        if sink.instance == driver:
-            continue
-        waypoints = [driver, *via, sink.instance]
-        path = [driver]
-        for a, b in zip(waypoints, waypoints[1:]):
-            try:
-                path += nx.shortest_path(graph, a, b)[1:]
-            except nx.NetworkXNoPath:
-                raise AbutError(f"net `{net.name}`: no abutting path from {a} to {b}") from None
-        paths[sink.instance] = path
-    if not paths:
-        return
+    for route in routes:
+        for name in route.via:
+            if name not in design.instances:
+                raise AbutError(f"net `{net.name}`: via instance {name} is not in the design")
+            if name == driver:
+                raise AbutError(f"net `{net.name}`: via instance {name} is the net's driver")
+            clash = set(feedthrough_ports(net.name)) & _ports_of(design, name)
+            if clash:
+                raise AbutError(
+                    f"net `{net.name}`: {name} already has port(s) {', '.join(sorted(clash))}; "
+                    "has this design already been routed?"
+                )
+        for sink in sorted(sinks) if route.to is None else route.to:
+            if sink not in sinks:
+                raise AbutError(f"net `{net.name}` has no sink on {sink}")
+            if sink in paths:
+                raise AbutError(f"net `{net.name}`: more than one route goes to {sink}")
+            paths[sink] = [driver, *route.via, sink]
+    return paths
+
+
+def _ports_of(design: Design, instance: str) -> set[str]:
+    return design.modules[design.instances[instance].module].port_names
+
+
+def _route_net(design: Design, net: Net, routes: list[Route], plan: Plan) -> None:
+    driver = net.drivers[0].instance
+    paths = _paths(design, net, routes)
     plan.routes.append(NetRoute(net=net.name, driver=driver, paths=paths))
 
-    # Merge the paths into a tree rooted at the driver, so that a block shared
-    # by several paths gets one feedthrough, not one per sink.
-    parent: dict[str, str] = {}
-    for path in paths.values():
-        for a, b in zip(path, path[1:]):
-            parent.setdefault(b, a)
-
-    # Blocks strictly inside a path carry the net through. The signal leaving
-    # each block on the tree is the original net for the driver and a new net
-    # for each feedthrough.
-    interior = {node for path in paths.values() for node in path[1:-1]} - {driver}
+    # Blocks strictly inside a path carry the net through.
+    interior = {node for path in paths.values() for node in path[1:-1]}
     reading = interior & {s.instance for s in net.sinks}
     if reading:
         raise AbutError(
             f"net `{net.name}` would pass through {', '.join(sorted(reading))}, which "
             "also reads it; this is not supported yet"
         )
+
+    # Merge the paths into a tree rooted at the driver, so that a block shared
+    # by several paths gets one feedthrough, not one per sink.
+    parent: dict[str, str] = {}
+    for path in paths.values():
+        for a, b in zip(path, path[1:]):
+            if parent.setdefault(b, a) != a:
+                raise AbutError(
+                    f"net `{net.name}` reaches {b} from both {parent[b]} and {a}; its routes "
+                    "must form a tree"
+                )
+
+    # The signal leaving each block on the tree is the original net for the driver
+    # and a new net for each feedthrough.
     signal = {driver: net.name} | {n: feedthrough_net(net.name, n) for n in interior}
 
     for node in sorted(interior):
@@ -161,9 +161,6 @@ def _route_net(design: Design, graph: nx.Graph, net: Net, via: list[str], plan: 
                 "instance its own copy of the module (uniquification) is not supported yet"
             )
         in_port, out_port = feedthrough_ports(net.name)
-        clash = {in_port, out_port} & module.port_names
-        if clash:
-            raise AbutError(f"module `{module.name}` already has port(s) {', '.join(sorted(clash))}")
         if signal[node] in design.nets:
             raise AbutError(f"net name `{signal[node]}` already exists in the top module")
         plan.feedthroughs.append(

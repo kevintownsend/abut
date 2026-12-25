@@ -1,7 +1,7 @@
 # abut documentation
 
-Documentation for `abut`, an open source EDA tool for managing feedthroughs
-in abutment-based floorplans.
+Documentation for `abut`, an open source EDA tool for adding feedthroughs
+to SystemVerilog designs.
 
 ## Contents
 

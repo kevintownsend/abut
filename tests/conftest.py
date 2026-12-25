@@ -2,22 +2,27 @@ from pathlib import Path
 
 import pytest
 
-from abut.floorplan import parse_floorplan
 from abut.frontend import load_design
 from abut.planner import plan_feedthroughs
 from abut.rewrite import rewrite, write_outputs
+from abut.routes import parse_routes
 
 REPO = Path(__file__).resolve().parent.parent
 EXAMPLES = REPO / "examples"
 
 
-def route_to(sources: list[Path], floorplan: dict, out: Path):
+def routes(*entries: dict) -> dict:
+    """The contents of a routes file for module `top`."""
+    return {"top": "top", "route": list(entries)}
+
+
+def route_to(sources: list[Path], routes: dict, out: Path):
     """Run the whole flow; return (plan, output files, design re-read from the output)."""
-    fp = parse_floorplan(floorplan)
-    design = load_design(sources, fp.top)
-    plan = plan_feedthroughs(design, fp)
+    spec = parse_routes(routes)
+    design = load_design(sources, spec.top)
+    plan = plan_feedthroughs(design, spec)
     written = write_outputs(rewrite(design, plan), out)
-    return plan, written, load_design(written, fp.top)
+    return plan, written, load_design(written, spec.top)
 
 
 def driver_of(design, net: str):

@@ -5,13 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "abut"
 version = "0.0.1"
-description = "Feedthrough planning for abutment-based SystemVerilog floorplans"
+description = "Insert feedthroughs into SystemVerilog designs"
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.14"
 dependencies = [
     "pyslang>=12",
-    "networkx>=3",
 ]
 
 [project.optional-dependencies]

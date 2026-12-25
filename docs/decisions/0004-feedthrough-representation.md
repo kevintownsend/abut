@@ -19,8 +19,8 @@ synthesis all see the same connectivity that physical design builds.
 
 ## Consequences
 
-- The names make feedthroughs easy to find in later tools and reports, and
-  rerunning `abut` on its own output finds nothing more to do.
+- The names make feedthroughs easy to find in later tools and reports, and let
+  `abut` report an attempt to route a net through the same block twice.
 - Long nets, or nets that cross many blocks, will need pipeline registers.
   The design should allow a registered feedthrough (with a clock and a
   latency) as a variant of this one.

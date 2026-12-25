@@ -1,20 +1,18 @@
 """Command-line interface.
 
-    abut plan  -f floorplan.toml rtl/*.sv            show the feedthroughs needed
-    abut route -f floorplan.toml -o out/ rtl/*.sv    write the design with feedthroughs
-    abut check -f floorplan.toml rtl/*.sv            check that every net abuts
+    abut plan  -r routes.toml rtl/*.sv            show the feedthroughs the routes need
+    abut route -r routes.toml -o out/ rtl/*.sv    write the design with feedthroughs
 """
 
 import argparse
 import sys
 from pathlib import Path
 
-from .check import check_abutment
 from .errors import AbutError
-from .floorplan import load_floorplan
 from .frontend import load_design
 from .planner import Plan, plan_feedthroughs
 from .rewrite import rewrite, write_outputs
+from .routes import load_routes
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -22,15 +20,14 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     def add_common(p: argparse.ArgumentParser) -> None:
-        p.add_argument("-f", "--floorplan", type=Path, required=True, help="floorplan TOML file")
-        p.add_argument("--top", help="top module (default: `top` from the floorplan)")
+        p.add_argument("-r", "--routes", type=Path, required=True, help="routes TOML file")
+        p.add_argument("--top", help="top module (default: `top` from the routes file)")
         p.add_argument("sources", nargs="+", type=Path, help="SystemVerilog source files")
 
-    add_common(sub.add_parser("plan", help="show the feedthroughs the design needs"))
+    add_common(sub.add_parser("plan", help="show the feedthroughs the routes need"))
     route = sub.add_parser("route", help="write the design with feedthroughs inserted")
     add_common(route)
     route.add_argument("-o", "--out", type=Path, required=True, help="output directory")
-    add_common(sub.add_parser("check", help="check that every net joins abutting blocks"))
 
     args = parser.parse_args(argv)
     try:
@@ -41,17 +38,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
-    floorplan = load_floorplan(args.floorplan)
-    design = load_design(args.sources, args.top or floorplan.top)
+    spec = load_routes(args.routes)
+    design = load_design(args.sources, args.top or spec.top)
 
-    if args.command == "check":
-        violations = check_abutment(design, floorplan)
-        for v in violations:
-            print(v)
-        print(f"{len(violations)} violation(s)")
-        return 1 if violations else 0
-
-    plan = plan_feedthroughs(design, floorplan)
+    plan = plan_feedthroughs(design, spec)
     _report(plan)
     if args.command == "route":
         for path in write_outputs(rewrite(design, plan), args.out):
@@ -66,6 +56,4 @@ def _report(plan: Plan) -> None:
     for ft in plan.feedthroughs:
         print(f"  feedthrough in {ft.instance} ({ft.module}): {ft.in_port} -> {ft.out_port}, "
               f"{ft.width} bit(s)")
-    for net, reason in plan.skipped.items():
-        print(f"skipped {net}: {reason}")
     print(f"{len(plan.feedthroughs)} feedthrough(s)")

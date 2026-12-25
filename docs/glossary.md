@@ -11,3 +11,7 @@ the project depends on it having a precise meaning.
 **Feedthrough**
 : A signal path that crosses a block without being used by it, so that two
   blocks which do not share an edge can still be connected.
+
+**Route**
+: The blocks a net passes through, in order, on its way from its driver to one
+  or more of its sinks. Each block on a route gets one feedthrough.

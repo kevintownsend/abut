@@ -1,4 +1,4 @@
-// 2x2 abutted floorplan:
+// Intended placement, for the reader only; abut does not use it:
 //
 //   +-----+-----+
 //   | u_a | u_b |
@@ -6,7 +6,8 @@
 //   | u_c | u_d |
 //   +-----+-----+
 //
-// u_a and u_d touch only at a corner, so a_to_d needs a feedthrough.
+// u_a and u_d touch only at a corner, so a_to_d needs a feedthrough
+// (see ../routes.toml).
 module top (
     input  logic       clk,
     output logic       flag_q,

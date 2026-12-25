@@ -1,0 +1,13 @@
+# Which blocks each net passes through. abut does not read a placement; this
+# one is only here to explain the route:
+#
+#          col 0   col 1
+#   row 0   u_a     u_b
+#   row 1   u_c     u_d
+#
+# u_a and u_d touch only at a corner, so a_to_d has to cross u_b or u_c.
+top = "top"
+
+[[route]]
+net = "a_to_d"
+via = ["u_b"]

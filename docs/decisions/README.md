@@ -19,5 +19,5 @@ and mark the old one `Superseded by NNNN`.
 | --- | -------- | ------ |
 | [0001](0001-python-and-pyslang.md) | Python, with pyslang as the SystemVerilog frontend | Proposed |
 | [0002](0002-rewrite-by-source-edits.md) | Insert feedthroughs by editing the original source text | Proposed |
-| [0003](0003-floorplan-format.md) | Floorplan as a TOML grid, routing on an abutment graph | Proposed |
+| [0003](0003-routes-file.md) | Routes are an input; placement is out of scope | Proposed |
 | [0004](0004-feedthrough-representation.md) | How a feedthrough appears in the RTL | Proposed |

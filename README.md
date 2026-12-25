@@ -1,10 +1,20 @@
 # abut
-An open source eda tool for organizing feedthroughs for abutment-based floorplaning.
+An open source eda tool for adding feedthroughs to SystemVerilog designs.
 
-`abut` reads a SystemVerilog design and a floorplan that says where each block
-sits. Where a net connects two blocks that do not share an edge, it routes the
-net through the blocks in between by adding feedthrough ports to them, and
-writes the edited RTL.
+`abut` reads a SystemVerilog design and a routes file that says which blocks
+each net should pass through. It adds the feedthrough ports to those blocks,
+rewires the top module, and writes the edited RTL:
+
+```toml
+top = "top"
+
+[[route]]
+net = "a_to_d"
+via = ["u_b"]
+```
+
+`abut` does not place blocks or choose paths. Taking them from open source
+placement and pin assignment tools is a possible future addition.
 
 ## Quick start
 
@@ -15,9 +25,8 @@ python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
 
 cd examples/grid2x2
-../../.venv/bin/abut check -f floorplan.toml rtl/*.sv          # 1 violation: u_a -> u_d
-../../.venv/bin/abut route -f floorplan.toml -o out rtl/*.sv   # a_to_d: u_a -> u_b -> u_d
-../../.venv/bin/abut check -f floorplan.toml out/*.sv          # 0 violations
+../../.venv/bin/abut plan  -r routes.toml rtl/*.sv          # a_to_d: u_a -> u_b -> u_d
+../../.venv/bin/abut route -r routes.toml -o out rtl/*.sv   # writes the edited RTL to out/
 ```
 
 Run the tests with `.venv/bin/pytest`. If [Verilator](https://verilator.org) 5

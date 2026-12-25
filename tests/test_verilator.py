@@ -13,7 +13,7 @@ from textwrap import dedent
 
 import pytest
 
-from conftest import EMPTY, EXAMPLES, route_to
+from conftest import EMPTY, EXAMPLES, route_to, routes
 
 pytestmark = pytest.mark.skipif(
     shutil.which("verilator") is None, reason="Verilator is not installed"
@@ -84,9 +84,9 @@ def simulate_both(before, after, outputs, tmp_path) -> tuple[list[str], list[str
         return first.result(), second.result()
 
 
-def assert_same_behavior(sources, floorplan, outputs, feedthroughs, tmp_path) -> None:
+def assert_same_behavior(sources, spec, outputs, feedthroughs, tmp_path) -> None:
     """Route the design, check it lints cleanly, and compare it with the input."""
-    plan, routed, _ = route_to(sources, floorplan, tmp_path / "routed")
+    plan, routed, _ = route_to(sources, spec, tmp_path / "routed")
     assert [ft.instance for ft in plan.feedthroughs] == feedthroughs
     lint(routed)
     before, after = simulate_both(sources, routed, outputs, tmp_path)
@@ -96,18 +96,18 @@ def assert_same_behavior(sources, floorplan, outputs, feedthroughs, tmp_path) ->
 
 GRID = EXAMPLES / "grid2x2"
 GRID_SOURCES = sorted((GRID / "rtl").glob("*.sv"))
-GRID_FLOORPLAN = tomllib.loads((GRID / "floorplan.toml").read_text())
+GRID_ROUTES = tomllib.loads((GRID / "routes.toml").read_text())
 GRID_OUTPUTS = {"flag_q": 1, "data_q": 8, "count": 4}
 
 
 @pytest.mark.parametrize("via", ["u_b", "u_c"])
 def test_grid2x2(via, tmp_path):
-    floorplan = GRID_FLOORPLAN | {"route": [{"net": "a_to_d", "via": [via]}]}
-    assert_same_behavior(GRID_SOURCES, floorplan, GRID_OUTPUTS, [via], tmp_path)
+    spec = routes({"net": "a_to_d", "via": [via]})
+    assert_same_behavior(GRID_SOURCES, spec, GRID_OUTPUTS, [via], tmp_path)
 
 
 def test_comparison_detects_a_wrong_feedthrough(tmp_path):
-    _, routed, _ = route_to(GRID_SOURCES, GRID_FLOORPLAN, tmp_path / "routed")
+    _, routed, _ = route_to(GRID_SOURCES, GRID_ROUTES, tmp_path / "routed")
     b = next(p for p in routed if p.name == "b.sv")
     good = "assign ft_a_to_d_out = ft_a_to_d_in;"
     assert good in b.read_text()
@@ -117,7 +117,7 @@ def test_comparison_detects_a_wrong_feedthrough(tmp_path):
 
 
 def test_chain_of_feedthroughs(write_sv, tmp_path):
-    #   u_s  u_f1  u_f2  u_t
+    #   u_s -> u_f1 -> u_f2 -> u_t
     top = """
     module top (input logic clk, output logic [7:0] q);
         logic [7:0] n;
@@ -129,14 +129,13 @@ def test_chain_of_feedthroughs(write_sv, tmp_path):
     """
     empty2 = EMPTY.replace("module empty", "module empty2")
     sources = write_sv(top=dedent(top), counter=COUNTER, register=REGISTER, empty=EMPTY, empty2=empty2)
-    floorplan = {"top": "top", "placement": {
-        name: {"row": 0, "col": col} for col, name in enumerate(["u_s", "u_f1", "u_f2", "u_t"])}}
-    assert_same_behavior(sources, floorplan, {"q": 8}, ["u_f1", "u_f2"], tmp_path)
+    spec = routes({"net": "n", "via": ["u_f1", "u_f2"]})
+    assert_same_behavior(sources, spec, {"q": 8}, ["u_f1", "u_f2"], tmp_path)
 
 
 def test_shared_feedthrough_for_two_sinks(write_sv, tmp_path):
-    #   u_s  u_f  u_t1
-    #        u_t2
+    #   u_s -> u_f -> u_t1
+    #              -> u_t2
     top = """
     module top (input logic clk, output logic [7:0] q1, output logic [7:0] q2);
         logic [7:0] n;
@@ -147,7 +146,5 @@ def test_shared_feedthrough_for_two_sinks(write_sv, tmp_path):
     endmodule
     """
     sources = write_sv(top=dedent(top), counter=COUNTER, register=REGISTER, empty=EMPTY)
-    floorplan = {"top": "top", "placement": {
-        "u_s": {"row": 0, "col": 0}, "u_f": {"row": 0, "col": 1},
-        "u_t1": {"row": 0, "col": 2}, "u_t2": {"row": 1, "col": 1}}}
-    assert_same_behavior(sources, floorplan, {"q1": 8, "q2": 8}, ["u_f"], tmp_path)
+    spec = routes({"net": "n", "via": ["u_f"]})
+    assert_same_behavior(sources, spec, {"q1": 8, "q2": 8}, ["u_f"], tmp_path)

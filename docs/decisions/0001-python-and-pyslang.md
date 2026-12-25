@@ -7,8 +7,8 @@
 
 `abut` has to understand real SystemVerilog: parameters, packages, generate
 blocks, port directions and widths after elaboration. Writing a parser is out
-of scope. The tool also needs graph algorithms for routing, and later
-probably geometry and optimization.
+of scope. Later work, such as choosing routes, may need graph algorithms,
+geometry and optimization.
 
 ## Options considered
 
@@ -26,8 +26,7 @@ probably geometry and optimization.
 
 ## Decision
 
-Python 3.14+, pyslang for the frontend, networkx for graphs. Only
-`frontend.py` imports pyslang; the rest works on `abut.model`.
+Python 3.14+, with pyslang for the frontend. Only `frontend.py` imports pyslang; the rest works on `abut.model`.
 
 ## Consequences
 

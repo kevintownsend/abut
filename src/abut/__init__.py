@@ -1,3 +1,3 @@
-"""abut: feedthrough planning for abutment-based SystemVerilog floorplans."""
+"""abut: insert feedthroughs into SystemVerilog designs."""
 
 __version__ = "0.0.1"
