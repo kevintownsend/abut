@@ -222,6 +222,129 @@ def test_registers_in_a_shared_layout(tmp_path):
     compare_registered(sources, routed, expected, {f"out{i}": 8 for i in range(4)}, tmp_path)
 
 
+# New nets have the type of the original, so the bits that are not on a route are unused.
+# This filter is the one that the documentation recommends.
+LINT_FILTER = """
+`verilator_config
+lint_off -rule UNUSEDSIGNAL -file "*" -match "*__ft_*"
+"""
+PARTS_TOP = """
+// verilator lint_off ASCRANGE
+module top (
+    input  logic        clk,
+    output logic [7:0]  q_low, q_field,
+    output logic [15:0] q_wide, q_mixed, q_signed
+);
+    logic [15:0]       bus;
+    p::req_t           req;
+    logic signed [7:0] s;
+    logic [0:7]        up;
+    logic [7:0]        mem [2];
+    // Every counter has its own step, so that no two nets are alike.
+    counter #(8, 1)  u_s1 (.clk(clk), .o(bus[7:0]));
+    counter #(8, 3)  u_s2 (.clk(clk), .o(bus[15:8]));
+    counter #(8, 5)  u_s3 (.clk(clk), .o(req));
+    counter #(8, 7)  u_s4 (.clk(clk), .o(s));
+    counter #(8, 9)  u_s5 (.clk(clk), .o(up));
+    counter #(8, 11) u_s6 (.clk(clk), .o(mem[0]));
+    counter #(8, 13) u_s7 (.clk(clk), .o(mem[1]));
+    empty u_f ();
+    empty2 u_g ();
+    register #(8)  u_low    (.clk(clk), .i({bus[3:0], up[0:3]}), .q(q_low));
+    register #(8)  u_field  (.clk(clk), .i({req.data, req.valid, up[4:7]}), .q(q_field));
+    register #(16) u_wide   (.clk(clk), .i({bus[7:0], mem[1]}), .q(q_wide));
+    register #(16) u_mixed  (.clk(clk), .i({mem[0], bus[8+:4], bus[15:12]}), .q(q_mixed));
+    register #(16) u_signed (.clk(clk), .i(16'(s)), .q(q_signed));
+endmodule
+"""
+PARTS_TYPE = """
+package p;
+    typedef struct packed {logic valid; logic [2:0] data; logic [3:0] spare;} req_t;
+endpackage
+"""
+STEP_COUNTER = """
+module counter #(parameter int W = 1, parameter int STEP = 1) (
+    input  logic         clk,
+    output logic [W-1:0] o
+);
+    always_ff @(posedge clk) o <= o + W'(STEP);
+endmodule
+"""
+PARTS_OUTPUTS = {"q_low": 8, "q_field": 8, "q_wide": 16, "q_mixed": 16, "q_signed": 16}
+
+
+def parts_sources(write_sv) -> list[Path]:
+    return write_sv(a_type=PARTS_TYPE, top=PARTS_TOP, counter=STEP_COUNTER, register=REGISTER,
+                    empty=EMPTY, empty2=EMPTY.replace("empty", "empty2"))
+
+
+def test_parts_of_nets(write_sv, tmp_path):
+    sources = parts_sources(write_sv)
+    allowed = "-Wno-UNUSEDSIGNAL", "-Wno-DECLFILENAME"  # already in the original
+    lint(sources, *allowed)
+    spec = routes(
+        {"net": "bus[7:0]", "via": ["u_f", "u_g"]},
+        {"net": "bus[15:8]", "via": ["u_f"]},
+        {"net": "req", "via": ["u_f"]},
+        {"net": "s", "via": ["u_g"]},
+        {"net": "up", "via": ["u_f"], "to": ["u_low"]},
+        {"net": "up", "via": ["u_f", "u_g"], "to": ["u_field"]},
+        {"net": "mem[1]", "via": ["u_g", "u_f"]},
+    )
+    plan, routed, _ = route_to(sources, spec, tmp_path / "routed")
+    assert len(plan.feedthroughs) == 9
+    lint(routed, *allowed)
+    before, after = simulate_both(sources, routed, PARTS_OUTPUTS, tmp_path)
+    assert len(set(before)) > 100
+    assert after == before
+
+
+def test_lint_filter_keeps_real_mistakes(write_sv, tmp_path):
+    top = """
+module top (input logic clk, output logic [7:0] q);
+    logic [15:0] n;
+    counter #(16) u_s (.clk(clk), .o(n));
+    empty u_f ();
+    register #(8) u_t (.clk(clk), .i(n[7:0]), .q(q));
+endmodule
+"""
+    sources = write_sv(top=top, counter=COUNTER, register=REGISTER, empty=EMPTY)
+    spec = routes({"net": "n[7:0]", "via": ["u_f"]})
+    _, routed, _ = route_to(sources, spec, tmp_path / "routed")
+    config = tmp_path / "filter.vlt"
+    config.write_text(LINT_FILTER + 'lint_off -rule UNUSEDSIGNAL -file "*" -match "*\'n\'*"\n')
+    lint([config, *routed])
+    file = next(p for p in routed if p.name == "top.sv")
+    file.write_text(file.read_text().replace(".i(n__ft_u_f[7:0])", ".i(n__ft_u_f[8:1])"))
+    with pytest.raises(AssertionError, match="UNDRIVEN"):
+        lint([config, *routed])
+
+
+def test_registers_on_a_part(write_sv, tmp_path):
+    """Two cycles for the upper half of the bus, and none for the rest."""
+    sources = parts_sources(write_sv)
+    block = tmp_path / "src" / "empty.sv"
+    block.write_text("module empty (input logic ck, output logic t);\n"
+                     "    assign t = ck;\nendmodule\n")
+    top = tmp_path / "src" / "top.sv"
+    text = top.read_text().replace("empty u_f ();", "logic t;\n    empty u_f (.ck(clk), .t(t));")
+    top.write_text(text)
+    spec = routes({"net": "bus[15:8]", "via": ["u_f"], "registers": 2},
+                  {"net": "bus[7:0]", "via": ["u_f"]},
+                  modules=({"name": "empty", "clock": "ck"},))
+    plan, routed, _ = route_to(sources, spec, tmp_path / "routed")
+    assert plan.warnings == []  # no block reads both halves
+
+    reference = tmp_path / "reference.sv"
+    delayed = text.replace("bus[8+:4], bus[15:12]", "high[3:0], high[7:4]")
+    assert delayed != text
+    delayed = delayed.replace("logic t;", "logic t;\n    logic [7:0] high;\n"
+                              "    delay #(.N(2)) d (.clk(clk), .i(bus[15:8]), .o(high));")
+    reference.write_text(delayed + DELAY)
+    expected = [p if p != top else reference for p in sources]
+    compare_registered(sources, routed, expected, PARTS_OUTPUTS, tmp_path)
+
+
 @pytest.mark.parametrize("via", ["u_b", "u_c"])
 def test_grid2x2(via, tmp_path):
     spec = routes({"net": "a_to_d", "via": [via]})

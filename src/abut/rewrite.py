@@ -54,13 +54,7 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
     # 2. Declare the new nets in the top module.
     if plan.new_nets:
         file = _editable(design.top_file, f"the first instance in `{design.top}`")
-        text = sources[file]
-        indent = _indent_at(text, design.decl_insert)
-        lines = [f"{indent}// abut: nets driven by feedthroughs\n"]
-        lines += [f"{indent}{_logic(w)}{n};\n" for n, w in plan.new_nets.items()]
-        edits[file].append(
-            Edit(design.decl_insert, design.decl_insert, "".join(lines) + "\n")
-        )
+        edits[file] += _declaration_edits(design, plan, file, sources[file])
 
     # 3. Point each instance at its module, and connect its feedthrough ports.
     used = {(ft.instance, ft.name): ft for ft in plan.feedthroughs}
@@ -98,14 +92,44 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
 
     # 4. Move each sink beyond a feedthrough onto the feedthrough's output.
     for rc in plan.reconnects:
-        conn = next(
-            c for c in design.nets[rc.old_net].connections
-            if c.instance == rc.instance and c.port == rc.port
-        )
-        file = _editable(conn.expr.file, f"the connection to {rc.instance}.{rc.port}")
+        conn = rc.connection
+        file = _editable(conn.expr.file, f"the connection to {conn.instance}.{conn.port}")
         edits[file].append(Edit(conn.expr.start, conn.expr.end, conn.template.format(rc.new_net)))
 
     return {f: _apply(f, sources[f], edits.get(f, [])).decode() for f in design.files}
+
+
+def _declaration_edits(design: Design, plan: Plan, file: Path, text: bytes) -> list[Edit]:
+    """Declare the new nets, each with the type of the net it continues."""
+    places: dict[int, list[str]] = defaultdict(list)
+    for name, original in plan.new_nets.items():
+        declaration = design.nets[original].declaration
+        if declaration.type is None:
+            raise AbutError(
+                f"net `{original}` needs another net of the same type, but its declaration cannot "
+                "be repeated; declare it outside macros and included files, with a typedef for any enum"
+            )
+        # Normally before the first instance, but not before what the type may depend on.
+        after = declaration.span.file == file and declaration.span.start > design.decl_insert
+        at = _after_line_comment(text, declaration.span.end) if after else design.decl_insert
+        places[at].append(f"{declaration.type} {name}{declaration.dimensions};")
+        for ft in plan.feedthroughs:
+            inst = design.instances[ft.instance]
+            if after and ft.source == original and inst.file == file and (
+                inst.close_paren < declaration.span.start
+            ):
+                raise AbutError(
+                    f"net `{original}` is declared after {ft.instance}, which it passes "
+                    "through; move its declaration up"
+                )
+    result = []
+    for at, declarations in places.items():
+        indent = _indent_at(text, at)
+        lines = [f"{indent}// abut: nets driven by feedthroughs"]
+        lines += [f"{indent}{d}" for d in declarations]
+        block = "\n".join(lines)
+        result.append(Edit(at, at, f"{block}\n\n" if at == design.decl_insert else f"\n{block}"))
+    return result
 
 
 def _feedthrough_edits(module: ModuleDef, layout: Layout, plan: Plan, text: bytes) -> list[Edit]:

@@ -5,14 +5,26 @@ which gives resolved port directions, widths and parameter values, and keeps
 exact source ranges for every piece of syntax, which the rewriter needs.
 """
 
+import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 from pyslang import Bag, DiagnosticEngine, SourceManager, ast, parsing, syntax
 
 from .errors import AbutError
-from .model import Connection, Design, Direction, Instance, ModuleDef, Net, Span
+from .model import (
+    Connection,
+    Declaration,
+    Design,
+    Direction,
+    Instance,
+    ModuleDef,
+    Net,
+    Span,
+    Use,
+)
+from .parts import NetType, Part, Step
 
 _DIRECTIONS = {
     ast.ArgumentDirection.In: Direction.IN,
@@ -21,6 +33,8 @@ _DIRECTIONS = {
 }
 
 _REFERENCES = (ast.ExpressionKind.NamedValue, ast.ExpressionKind.HierarchicalValue)
+_DECLARATIONS = ("DataDeclarationSyntax", "NetDeclarationSyntax")
+_CONSTANTS = (ast.SymbolKind.Parameter, ast.SymbolKind.EnumValue, ast.SymbolKind.Genvar)
 _SELECTS = (
     ast.ExpressionKind.ElementSelect,
     ast.ExpressionKind.RangeSelect,
@@ -67,6 +81,8 @@ class _Builder:
         # pyslang may report a file under a different spelling of its path;
         # always hand back the path the caller gave.
         self._by_resolved = {f.resolve(): f for f in files}
+        self._symbols: dict[str, ast.Symbol] = {}  # the pyslang symbol of each net
+        self._connected: set[tuple] = set()  # the names that are in a net's `connections`
 
     def build(self, top_name: str) -> Design:
         root = self.compilation.getRoot()
@@ -76,10 +92,11 @@ class _Builder:
             raise AbutError(f"top module '{top_name}' not found (top modules found: {found})")
         top = tops[top_name]
         counts = self._count_instances(top)
+        # To evaluate the bounds of selects, which may use parameters.
+        self._context = ast.EvalContext(ast.ASTContext(top.body, ast.LookupLocation.max))
 
         top_ports = {p.name for p in top.body.portList}
         nets: dict[str, Net] = {}
-        symbols: dict[str, ast.Symbol] = {}  # the pyslang symbol of each net
         instances: dict[str, Instance] = {}
         modules: dict[str, ModuleDef] = {}
         first_instance = None  # location of the first instance statement
@@ -88,12 +105,12 @@ class _Builder:
             if member.kind == ast.SymbolKind.InstanceArray:
                 raise AbutError(f"instance arrays are not supported yet: {member.name}")
             if member.kind in (ast.SymbolKind.Net, ast.SymbolKind.Variable):
-                symbols[member.name] = member
+                self._symbols[member.name] = member
                 nets[member.name] = Net(
                     name=member.name,
-                    width=member.type.bitstreamWidth,
+                    type=_net_type(member.type),
                     is_top_port=member.name in top_ports,
-                    type_problem=_type_problem(member.type),
+                    declaration=self._declaration(member),
                 )
                 continue
             if member.kind != ast.SymbolKind.Instance:
@@ -112,7 +129,7 @@ class _Builder:
             for pc in member.portConnections:
                 self._connection(member, pc, nets)
 
-        self._other_uses(top, nets, symbols)
+        self._other_uses(top, nets)
 
         if first_instance is None:
             raise AbutError(f"top module '{top_name}' has no instances")
@@ -215,37 +232,113 @@ class _Builder:
             instance_count=count,
         )
 
+    def _declaration(self, member) -> Declaration:
+        s = member.syntax
+        statement = s.parent if type(s).__name__ == "DeclaratorSyntax" else s
+        start, end = statement.sourceRange.start, statement.sourceRange.end
+        file = self._file(start, end)
+        type_ = dimensions = None
+        if type(statement).__name__ in _DECLARATIONS and file is not None:
+            text = file.read_bytes()
+
+            def source(node) -> str:
+                return text[node.sourceRange.start.offset : node.sourceRange.end.offset].decode()
+
+            type_ = str(statement.type).strip() and source(statement.type)
+            if type(statement.type).__name__ == "ImplicitTypeSyntax":  # `wire [7:0] n;`
+                type_ = f"logic {type_}".strip()
+            dimensions = "".join(f" {source(d)}" for d in s.dimensions)
+        elif _is_vector(member.type):
+            type_ = str(member.type.canonicalType)  # such as `logic signed[7:0]`
+        # Repeating an enum would declare its values twice.
+        if type_ is not None and re.search(r"\benum\b", type_):
+            type_ = None
+        return Declaration(type_, dimensions or "", Span(file, start.offset, end.offset))
+
     def _connection(self, member, pc, nets: dict[str, Net]) -> None:
-        instance = member.name
+        port = f"{member.name}.{pc.port.name}"
+        if pc.port.kind == ast.SymbolKind.InterfacePort:
+            raise AbutError(f"{port}: interfaces are not supported yet")
         expr = pc.expression
         if expr is None:
             return  # unconnected port
+
         # Output ports are modeled as an assignment to the connected expression.
         target = expr.left if expr.kind == ast.ExpressionKind.Assignment else expr
-        if target.kind != ast.ExpressionKind.NamedValue:
-            if _is_constant(target):
-                return  # tied off, nothing to route
-            raise AbutError(
-                f"{instance}.{pc.port.name}: only plain net names are supported in "
-                f"port connections for now, got `{_text(target)}`"
+
+        def check(e) -> None:
+            if not self._is_net(e) and e.symbol.kind not in _CONSTANTS:
+                raise AbutError(f"{port}: `{_text(e)}` is not declared in the top module")
+
+        target.visit(lookup_table=dict.fromkeys(_REFERENCES, check))
+
+        for name, part in self._parts(target):
+            self._connected.add(_key(name))
+            expr_span, template = self._connection_edit(member.syntax, pc.port.name, name)
+            nets[name.symbol.name].connections.append(
+                Connection(
+                    instance=member.name,
+                    port=pc.port.name,
+                    direction=_DIRECTIONS[pc.port.direction],
+                    width=pc.port.type.bitWidth,
+                    part=part,
+                    expr=expr_span,
+                    template=template,
+                )
             )
-        net = nets.get(target.symbol.name)
-        if net is None:
-            raise AbutError(
-                f"{instance}.{pc.port.name}: `{target.symbol.name}` is not declared "
-                "in the top module"
-            )
-        expr_span, template = self._connection_edit(member.syntax, pc.port.name, target)
-        net.connections.append(
-            Connection(
-                instance=instance,
-                port=pc.port.name,
-                direction=_DIRECTIONS[pc.port.direction],
-                width=pc.port.type.bitWidth,
-                expr=expr_span,
-                template=template,
-            )
-        )
+
+    def _is_net(self, expr) -> bool:
+        return self._symbols.get(expr.symbol.name) is expr.symbol
+
+    def _parts(self, expr) -> Iterator[tuple[ast.Expression, Part]]:
+        """The nets, or parts of nets, that an expression joins together.
+
+        Anything that computes a value is logic, which `_other_uses` records.
+        """
+        if expr.kind == ast.ExpressionKind.Conversion:
+            yield from self._parts(expr.operand)
+        elif expr.kind == ast.ExpressionKind.Concatenation:
+            for operand in expr.operands:
+                yield from self._parts(operand)
+        elif expr.kind == ast.ExpressionKind.Replication:
+            yield from self._parts(expr.concat)
+        elif found := self._part(expr):
+            yield found
+
+    def _part(self, expr) -> tuple[ast.Expression, Part] | None:
+        """The net and bits that a name with constant selects refers to."""
+        steps: list[Step] = []
+        while expr.kind in _SELECTS:
+            step = self._step(expr)
+            if step is None:
+                return None
+            steps.insert(0, step)
+            expr = expr.value
+        if expr.kind not in _REFERENCES or not self._is_net(expr):
+            return None
+        part = _net_type(expr.symbol.type).locate(steps)
+        return part and (expr, part)
+
+    def _step(self, expr) -> Step | None:
+        def constant(e) -> int | None:
+            value = e.eval(self._context).value
+            try:
+                return None if value is None else int(value)
+            except (TypeError, ValueError):  # it has unknown bits
+                return None
+
+        if expr.kind == ast.ExpressionKind.MemberAccess:
+            return expr.member.name
+        if expr.kind == ast.ExpressionKind.ElementSelect:
+            return constant(expr.selector)
+        first, last = constant(expr.left), constant(expr.right)
+        if first is None or last is None:
+            return None
+        if expr.selectionKind == ast.RangeSelectionKind.IndexedUp:  # [first +: size]
+            return first, first + last - 1
+        if expr.selectionKind == ast.RangeSelectionKind.IndexedDown:
+            return first, first - last + 1
+        return first, last
 
     def _connection_edit(self, syntax, port: str, target) -> tuple[Span, str]:
         """Where and how to connect another net to `port`; see `Connection`."""
@@ -268,43 +361,34 @@ class _Builder:
             return span(close, close), f", .{port}({{}})"
         return span(target.sourceRange.start, target.sourceRange.end), "{}"
 
-    def _other_uses(self, top, nets: dict[str, Net], symbols: dict[str, ast.Symbol]) -> None:
+    def _other_uses(self, top, nets: dict[str, Net]) -> None:
         """Record every use of a net that is not one of its `connections`."""
-        def key(expr) -> tuple:
-            start = expr.sourceRange.start
-            return expr.symbol.name, start.buffer, start.offset
+        driven: set[tuple] = set()
+        parts: dict[tuple, Part] = {}  # for names inside a select with constant bounds
 
-        def is_net(expr) -> bool:
-            return symbols.get(expr.symbol.name) is expr.symbol
-
-        # Expressions already in `connections`. A direct child's connections are
-        # plain names, so each is a single reference.
-        direct = set()
-        for member in top.body:
-            if member.kind == ast.SymbolKind.Instance:
-                for pc in member.portConnections:
-                    direct |= {key(e) for e in _targets(pc.expression)}
-                    if pc.expression is not None and pc.expression.kind in _REFERENCES:
-                        direct.add(key(pc.expression))
-
-        driven = set()
-
-        # The visitor reaches an assignment before the names inside it. It also
-        # models connections to output and inout ports as assignments.
+        # The visitor reaches an assignment or a select before the names inside it.
+        # It also models connections to output and inout ports as assignments.
         def on_assignment(expr) -> None:
-            driven.update(key(e) for e in _targets(expr) if is_net(e))
+            driven.update(_key(e) for e in _targets(expr) if self._is_net(e))
+
+        def on_select(expr) -> None:
+            found = self._part(expr)
+            if found:
+                parts.setdefault(_key(found[0]), found[1])  # the outermost select
 
         def on_reference(expr) -> None:
-            if not is_net(expr) or key(expr) in direct:
+            key = _key(expr)
+            if not self._is_net(expr) or key in self._connected:
                 return
             net = nets[expr.symbol.name]
-            uses = net.other_drivers if key(expr) in driven else net.other_reads
-            place = self._place(expr.sourceRange.start)
-            if place not in uses:  # a generate loop repeats the same text
-                uses.append(place)
+            uses = net.other_drivers if key in driven else net.other_reads
+            use = Use(self._place(expr.sourceRange.start), parts.get(key, net.whole))
+            if use not in uses:  # a generate loop repeats the same text
+                uses.append(use)
 
         top.visit(lookup_table={
             ast.ExpressionKind.Assignment: on_assignment,
+            **dict.fromkeys(_SELECTS, on_select),
             **dict.fromkeys(_REFERENCES, on_reference),
         })
 
@@ -366,11 +450,39 @@ def _type_problem(type_) -> str | None:
     return f"is {kind}; only packed types can pass through a feedthrough"
 
 
-def _is_constant(expr) -> bool:
-    return expr.kind in (
-        ast.ExpressionKind.IntegerLiteral,
-        ast.ExpressionKind.UnbasedUnsizedIntegerLiteral,
-    )
+def _key(expr) -> tuple:
+    """Identifies one use of a name in the source."""
+    start = expr.sourceRange.start
+    return expr.symbol.name, start.buffer, start.offset
+
+
+def _is_vector(type_) -> bool:
+    """Whether a type is made of plain bits, with any number of packed dimensions."""
+    type_ = type_.canonicalType
+    while type(type_).__name__ == "PackedArrayType":
+        type_ = type_.elementType.canonicalType
+    return type(type_).__name__ in ("ScalarType", "PredefinedIntegerType")
+
+
+def _net_type(type_) -> NetType:
+    type_ = type_.canonicalType
+    kind = type(type_).__name__
+    problem = _type_problem(type_)
+    width = max(type_.bitstreamWidth, 1)  # 0 for a string
+    if kind in ("PackedArrayType", "FixedSizeUnpackedArrayType"):
+        return NetType(width, type_.isIntegral, problem, (type_.range.left, type_.range.right),
+                       _net_type(type_.elementType))
+    if kind in ("PackedStructType", "PackedUnionType", "UnpackedStructType"):
+        fields, end = [], 0
+        for f in type_:
+            if f.kind == ast.SymbolKind.Field:
+                inner = _net_type(f.type)
+                fields.append((f.name, f.bitOffset if type_.isIntegral else end, inner))
+                end += inner.width
+        return NetType(width, type_.isIntegral, problem, fields=tuple(fields))
+    if type_.isIntegral and width > 1:  # an enum, or a type such as `int`
+        return NetType(width, True, problem, (width - 1, 0), NetType(1))
+    return NetType(width, type_.isIntegral, problem)
 
 
 def _text(expr) -> str:

@@ -38,13 +38,13 @@ What `abut` and abutment need from the top module:
 
 - **The blocks are instantiated directly in it,** not in a generate loop, an instance
   array or a wrapper module.
-- **Named connections to whole nets or constants,** such as `.from_a(a_to_d)`. Slices
-  and concatenations are rejected, on every block, not only on nets you route.
+- **Named connections to nets, parts of nets or constants,** such as `.from_a(a_to_d)`,
+  `.i(bus[7:0])` or `.i({a, b})`. Interfaces are rejected.
 - **Packed types on the nets you route:** vectors or packed structs, not enums (except
   inside a packed struct) or unpacked types.
-- **No logic that uses nets between blocks.** With abutted blocks there is no place for
-  it, so move it into a block. `abut` accepts such logic, but leaves it on the original
-  net.
+- **No logic that uses nets between blocks,** also not in a connection such as
+  `.i(a & b)`. With abutted blocks there is no place for it, so move it into a block.
+  `abut` accepts such logic, but leaves it on the original net.
 - **A block that uses a signal cannot also pass it on.** If B reads a net and C needs
   it from B, give B an output for it in the RTL.
 
@@ -103,6 +103,9 @@ a_to_b     1  u_a   u_b  -
 a_to_d     8  u_a   u_d  u_b
 2 net(s) between blocks, 2 connection(s)
 ```
+
+If a sink reads only part of a net, the list shows that part, such as `bus[7:0]`. Give the
+route the same part, and the feedthrough is no wider than it needs to be.
 
 Every line with `-` should be between neighbors. If one is not, a route is missing. It
 would otherwise show up only later, as a net the top level has to route.

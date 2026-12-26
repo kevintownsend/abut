@@ -73,6 +73,40 @@ nets = ["a_to_d", "a_to_d_valid"]
 - The registers use the rising edge and have no reset.
 - Feedthroughs of the same name in a shared layout have the same number of registers.
 
+## Parts of nets
+
+A route can name a part of a net: a slice, a bit, a struct field or an array element
+([decision 0007](decisions/0007-parts-of-nets.md)).
+
+```toml
+[[route]]
+net = "bus[7:0]"
+via = ["u_b"]
+
+[[route]]
+net = "req.valid"
+via = ["u_b"]
+```
+
+- The feedthrough is only as wide as the part. It is named after it: `ft_bus_7_0_in`.
+- The route moves every connection that reads only bits of that part, such as
+  `bus[3:0]`. `abut` stops if a sink's connection reads other bits too.
+- The new net has the type of the original, and sinks keep their selects: `bus[3:0]`
+  becomes `bus__ft_u_b[3:0]`. The other bits of the new net are unused, which some lint
+  tools report. Verilator can filter these warnings by name, without hiding bits that are
+  read but not driven:
+
+  ```
+  `verilator_config
+  lint_off -rule UNUSEDSIGNAL -file "*" -match "*__ft_*"
+  ```
+
+- `abut` warns if a block reads parts of one net in different cycles, because only some of
+  them have registers. To make it stop instead, list the parts under `[[aligned]]`.
+
+`parts.py` compares parts by their bits, so `bus[W-1:0]` in the RTL matches `bus[7:0]` in
+the routes file when `W` is 8.
+
 ## Repeated modules
 
 Adding a feedthrough to a module changes all its instances. If a module has several,
@@ -112,10 +146,15 @@ Each of these stops with an error that names the limit, not wrong output.
 
 - Only the top module's direct children can be routed through; hierarchy below them is
   opaque.
-- Port connections must be plain net names (`.p(n)`) or constants; slices and
-  concatenations are rejected.
-- A routed net must have a packed type, such as a vector or a packed struct. Enums (except
-  inside a packed struct), unpacked structs and arrays, and `real` are rejected.
+- Logic in a port connection, such as `.p(a & b)` or `.p(bus[i])`, stays on the original
+  net. Interfaces are rejected.
+- All bits of a route must come from one port, and each sink's connection must read only
+  bits of the route. A bus that two blocks drive cannot be routed to a sink that reads all
+  of it as `.p(bus)`; connect it as `.p({bus[15:8], bus[7:0]})` to route each half.
+- What is routed must have a packed type, such as a vector or a packed struct. Enums (except
+  inside a packed struct), whole unpacked structs and arrays, and `real` are rejected.
+- `abut` must be able to repeat a routed net's declaration. It cannot if a struct is
+  declared by a macro, or if an `enum` is written in place.
 - A module that needs a feedthrough must have an ANSI port list.
 - Instances that get different copies of a module must be declared in separate
   statements, not `tile u_t0 (...), u_t1 (...);`.

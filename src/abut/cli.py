@@ -81,7 +81,7 @@ def _list_nets(design: Design, plan: Plan | None) -> None:
         print("  ".join(cells).rstrip())
     nets = len({c.net for c in connections})
     print(f"{nets} net(s) between blocks, {len(connections)} connection(s)")
-    for note in notes(design, connections):
+    for note in notes(design):
         print(f"note: {note}")
 
 
@@ -104,6 +104,8 @@ def _report(plan: Plan, repeated: list[str]) -> None:
             print(f"  {layout.name}: {', '.join(layout.instances)}")
             for instance, names in plan.unused(layout).items():
                 print(f"    unused in {instance}: {', '.join(names)}")
+    for warning in plan.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
     print(f"{len(plan.feedthroughs)} feedthrough(s)")
     if any(ft.registers for ft in plan.feedthroughs):
         print("registers add clock cycles, so the output does not behave exactly like the input: "

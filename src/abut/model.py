@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
+from .parts import NetType, Part
+
 
 class Direction(Enum):
     IN = "input"
@@ -29,18 +31,39 @@ class Span:
 
 @dataclass
 class Connection:
-    """One instance port connected to a net of the top module."""
+    """A net of the top module, or a part of one, in the connection of an instance's port.
+
+    A port has several of these if it connects to a concatenation.
+    """
 
     instance: str
     port: str
     direction: Direction
-    width: int
+    width: int  # of the port
+    part: Part  # the bits of the net
     # To connect another net, write its name, formatted with `template`, over `expr`:
-    #   .p(n)  replace the expression `n`
+    #   .p(n)  replace the name `n`, which keeps any select or cast around it
     #   .p     insert `(net)` after the name
     #   .*     insert `, .p(net)` at the end of the list; it takes precedence over `.*`
     expr: Span
     template: str = "{}"
+
+
+@dataclass(frozen=True)
+class Use:
+    """A place other than a port connection that uses a net, as `file:line`."""
+
+    place: str
+    part: Part
+
+
+@dataclass(frozen=True)
+class Declaration:
+    """A net's declaration, to declare other nets of the same type."""
+
+    type: str | None  # the text before the name, or None if it cannot be repeated
+    dimensions: str  # the text after the name
+    span: Span  # the whole statement
 
 
 @dataclass
@@ -48,16 +71,19 @@ class Net:
     """A net (or variable) declared in the top module."""
 
     name: str
-    width: int
+    type: NetType
     is_top_port: bool
-    # What is wrong with its type, if a feedthrough's plain `logic` ports cannot carry it.
-    type_problem: str | None = None
+    declaration: Declaration
     connections: list[Connection] = field(default_factory=list)
     # Where anything but a port of a direct child instance uses the net: logic in
     # the top module, instances in generate blocks, hierarchical references.
-    # Each is a `file:line` for messages; the rewriter cannot move these.
-    other_reads: list[str] = field(default_factory=list)
-    other_drivers: list[str] = field(default_factory=list)
+    # The rewriter cannot move these.
+    other_reads: list[Use] = field(default_factory=list)
+    other_drivers: list[Use] = field(default_factory=list)
+
+    @property
+    def whole(self) -> Part:
+        return Part(0, self.type.width)
 
     @property
     def drivers(self) -> list[Connection]:

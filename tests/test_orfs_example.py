@@ -130,10 +130,10 @@ def test_nets_between_blocks_connect_by_abutment(design, pins, macros):
         if net.is_top_port:
             continue
         (driver,), (sink,) = net.drivers, net.sinks
-        for i in range(net.width):
+        for i in range(net.type.width):
             shapes = []
             for c in (driver, sink):
-                name = c.port if net.width == 1 else f"{c.port}[{i}]"
+                name = c.port if net.type.width == 1 else f"{c.port}[{i}]"
                 layer, (x0, y0, x1, y1) = pins[design.instances[c.instance].module][name]
                 x, y = macros[c.instance]
                 shapes.append((layer, (x0 + x, y0 + y, x1 + x, y1 + y)))
