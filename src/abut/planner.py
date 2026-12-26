@@ -72,7 +72,10 @@ def find_signal(design: Design, text: str) -> Signal:
 
 @dataclass(frozen=True)
 class Feedthrough:
-    """A net passing through one block, from an input port to an output port."""
+    """A net passing through one block, from an input port to an output port.
+
+    If the block also reads the net, the input is its own port for it.
+    """
 
     net: str  # the original net in the top module, or the part of it that passes through
     source: str  # the original net's name
@@ -101,6 +104,8 @@ class Layout:
     clock: str | None = None  # the port that clocks its registers
     feedthroughs: dict[str, int] = field(default_factory=dict)  # name -> width
     registers: dict[str, int] = field(default_factory=dict)  # feedthrough name -> how many
+    # Feedthrough name -> the module's own port that it continues, or None if it gets a new one.
+    own_ports: dict[str, str | None] = field(default_factory=dict)
 
     @property
     def is_copy(self) -> bool:
@@ -402,6 +407,14 @@ def _paths(design: Design, signal: Signal, routes: list[Route]) -> dict[str, lis
             f"rest on the original net, list them, e.g. `to = [\"{min(sinks)}\"]`"
         )
     paths: dict[str, list[str]] = {}
+    ends: set[str] = set()  # the sinks that a route goes to, not those it passes through
+
+    def add(sink: str, path: list[str]) -> None:
+        if paths.setdefault(sink, path) != path:
+            raise AbutError(
+                f"net `{signal}` reaches {sink} by two paths; its routes must form a tree"
+            )
+
     for route, to in zip(routes, wanted, strict=True):
         for name in route.via:
             if name not in design.instances:
@@ -415,13 +428,41 @@ def _paths(design: Design, signal: Signal, routes: list[Route]) -> dict[str, lis
                     f"net `{signal}`: {name} already has port(s) {', '.join(sorted(clash))}; "
                     "has this design already been routed?"
                 )
-        for sink in sorted(sinks) if to is None else to:
+        # A block that reads the net gets it where the route arrives, and passes it on.
+        for i, name in enumerate(route.via):
+            if name in sinks:
+                add(name, [driver, *route.via[:i], name])
+        beyond = [s for s in (sorted(sinks) if to is None else to) if s not in route.via]
+        if not beyond:
+            raise AbutError(
+                f"net `{signal}`: its route goes to nothing beyond {route.via[-1]}; "
+                f"leave {route.via[-1]} out of `via`"
+            )
+        for sink in beyond:
             if sink not in sinks:
                 raise AbutError(f"net `{signal}` has no sink on {sink}")
-            if sink in paths:
+            if sink in ends:
                 raise AbutError(f"net `{signal}`: more than one route goes to {sink}")
-            paths[sink] = [driver, *route.via, sink]
+            ends.add(sink)
+            add(sink, [driver, *route.via, sink])
     return paths
+
+
+def _own_port(signal: Signal, instance: str) -> str | None:
+    """The port through which a block reads a signal that it passes on, or None if it does not."""
+    ports = [s for s in signal.sinks if s.instance == instance]
+    for c in ports:
+        # Not a concatenation, nor a net of another width.
+        if c.part == signal.part and c.width == c.part.width:
+            return c.port
+    if ports:
+        found = " and ".join(f"the {c.width}-bit port {c.port} reads "
+                             f"`{signal_of(signal.net, c.part)}`" for c in ports)
+        raise AbutError(
+            f"net `{signal}` passes through {instance}, which also reads it. To pass it on, one "
+            f"port of {instance} must connect to exactly `{signal}`, but {found}"
+        )
+    return None
 
 
 def _feedthrough_name(signal: Signal, route: Route, instance: str) -> str:
@@ -438,12 +479,7 @@ def _route_signal(design: Design, signal: Signal, routes: list[Route], plan: Pla
 
     # Blocks strictly inside a path carry the net through.
     interior = {node for path in paths.values() for node in path[1:-1]}
-    reading = interior & {s.instance for s in signal.sinks}
-    if reading:
-        raise AbutError(
-            f"net `{signal}` would pass through {', '.join(sorted(reading))}, which "
-            "also reads it; this is not supported yet"
-        )
+    own_ports = {node: _own_port(signal, node) for node in sorted(interior)}
 
     # Merge the paths into a tree rooted at the driver, so that a block shared
     # by several paths gets one feedthrough, not one per sink.
@@ -521,6 +557,13 @@ def _route_signal(design: Design, signal: Signal, routes: list[Route], plan: Pla
                 f"net `{signal}` needs {registers[node]} register(s) in {node}, but "
                 f"feedthrough `{name}` of module `{layout.name}` has {layout.registers[name]}"
             )
+        if layout.own_ports.setdefault(name, own_ports[node]) != own_ports[node]:
+            raise AbutError(
+                f"net `{signal}`: feedthrough `{name}` of module `{layout.name}` cannot continue "
+                f"{_described(own_ports[node])} in {node} and "
+                f"{_described(layout.own_ports[name])} in another instance; give them different "
+                "`feedthrough` names"
+            )
         if registers[node]:
             clocks.setdefault(_clock_net(design, signal, node, layout), node)
             if len(clocks) > 1:
@@ -530,6 +573,7 @@ def _route_signal(design: Design, signal: Signal, routes: list[Route], plan: Pla
                     f"and `{net2}` in {block2}"
                 )
         in_port, out_port = feedthrough_ports(name)
+        in_port = own_ports[node] or in_port
         for ft in plan.feedthroughs:
             if ft.instance == node and ft.source == net.name and ft.part.overlaps(signal.part):
                 raise AbutError(
@@ -572,6 +616,10 @@ def _route_signal(design: Design, signal: Signal, routes: list[Route], plan: Pla
             Reconnect(sink, part, leaving[sink_path[-2]], tuple(sink_path[1:-1]),
                       latency[sink.instance])
         )
+
+
+def _described(own_port: str | None) -> str:
+    return f"the module's own port `{own_port}`" if own_port else "a new input"
 
 
 def _move_driver(signal: Signal, paths: dict[str, list[str]], new_net: str, plan: Plan) -> None:

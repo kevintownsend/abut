@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .errors import AbutError
-from .model import PORT, Design, ModuleDef, Span
+from .model import Design, ModuleDef, Span
 from .planner import Layout, Plan, feedthrough_ports
 
 
@@ -86,7 +86,8 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
             for feedthrough in layout.feedthroughs:
                 in_port, out_port = feedthrough_ports(feedthrough)
                 ft = used.get((name, feedthrough))
-                conns.append(f".{in_port}({ft.in_net if ft else "'0"})")
+                if layout.own_ports[feedthrough] is None:
+                    conns.append(f".{in_port}({ft.in_net if ft else "'0"})")
                 conns.append(f".{out_port}({ft.out_net if ft else ''})")
             sep = ", " if inst.has_connections else ""
             file = _editable(inst.file, f"instance {name}")
@@ -96,8 +97,8 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
     # port of the top module, move the driver instead.
     for rc in plan.reconnects:
         conn = rc.connection
-        if conn.instance == PORT:
-            continue
+        if rc.new_net not in plan.new_nets:
+            continue  # it is already connected to this net
         file = _editable(conn.expr.file, f"the connection to {conn.instance}.{conn.port}")
         edits[file].append(Edit(conn.expr.start, conn.expr.end, conn.template.format(rc.new_net)))
 
@@ -152,7 +153,11 @@ def _feedthrough_edits(module: ModuleDef, layout: Layout, plan: Plan, text: byte
     body = ""
     for name, width in layout.feedthroughs.items():
         in_port, out_port = feedthrough_ports(name)
-        decls.append(f"{indent}input  {_logic(width)}{in_port}")
+        own_port = layout.own_ports[name]
+        if own_port is None:
+            decls.append(f"{indent}input  {_logic(width)}{in_port}")
+        else:
+            in_port = own_port
         decls.append(f"{indent}output {_logic(width)}{out_port}")
         nets = sorted({ft.net for ft in plan.feedthroughs
                        if ft.name == name and ft.instance in layout.instances})

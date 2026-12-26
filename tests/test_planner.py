@@ -79,7 +79,7 @@ def test_nothing_changes_without_routes(two_sinks, tmp_path):
     ([{"net": "n", "via": ["u_x"]}], "u_x is not in the design"),
     ([{"net": "n", "via": ["u_s"]}], "is the net's driver"),
     ([{"net": "n", "via": ["u_f1"], "to": ["u_f2"]}], "no sink on u_f2"),
-    ([{"net": "n", "via": ["u_t1"]}], "also reads it"),
+    ([{"net": "n", "via": ["u_t1"], "to": ["u_t1"]}], "goes to nothing beyond u_t1"),
     ([{"net": "n", "via": ["u_f1"]}, {"net": "n", "via": ["u_f2"], "to": ["u_t1"]}],
      "more than one route goes to u_t1"),
     ([{"net": "n", "via": ["u_f1", "u_f2"], "to": ["u_t1"]},
