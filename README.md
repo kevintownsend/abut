@@ -29,6 +29,7 @@ python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
 
 cd examples/grid2x2
+../../.venv/bin/abut nets  -r routes.toml rtl/*.sv          # the nets between blocks
 ../../.venv/bin/abut plan  -r routes.toml rtl/*.sv          # a_to_d: u_a -> u_b -> u_d
 ../../.venv/bin/abut route -r routes.toml -o out rtl/*.sv   # writes the edited RTL to out/
 ```

@@ -16,6 +16,9 @@ before it, and only the frontend knows about pyslang.
 | Planner | `planner.py` | Checks the routes against the design and turns them into feedthroughs and reconnections. It changes nothing. |
 | Rewriter | `rewrite.py` | Applies the plan as text edits to the original files. |
 
+`abut nets` stops before the rewriter. It lists the connections between blocks
+(`connections.py`), and their routes if there is a routes file.
+
 `abut` does not place blocks or choose paths; see
 [decision 0003](decisions/0003-routes-file.md).
 

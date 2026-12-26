@@ -13,7 +13,7 @@ to do this, see [Why abut blocks?](why-abutment.md)
  7. Place and route the blocks, assemble and check --+
 ```
 
-`abut` does step 5. The other steps are yours, or your place and route tool's.
+`abut` does step 5 and helps with step 3. The other steps are yours, or your place and route tool's.
 Expect to go around the loop several times. It is meant to be cheap: the original RTL
 does not change, only the floorplan and the routes file do.
 
@@ -72,18 +72,38 @@ blocks on paper or in your floorplanning tool:
 
 ## 3. Find the nets that need feedthroughs
 
-Go through the nets between blocks and compare each with the floorplan. If the two
-blocks share an edge, or face each other across a gap, it needs nothing. Touching at a
-corner does not count.
+`abut nets` lists the nets between blocks, with one line for each sink:
 
-| Net | Bits | From | To | Neighbors? |
-| --- | ---: | --- | --- | --- |
-| `a_to_b` | 1 | `u_a` | `u_b` | Yes |
-| `a_to_d` | 8 | `u_a` | `u_d` | No, only a corner: needs a feedthrough |
+```console
+$ cd examples/grid2x2
+$ abut nets --top top rtl/*.sv
+net     bits  from  to
+a_to_b     1  u_a   u_b
+a_to_d     8  u_a   u_d
+2 net(s) between blocks, 2 connection(s)
+```
 
-`abut` cannot do this step, because it does not know where the blocks are. It also
-cannot warn you about a net you missed. That shows up later, as a net the top level
-has to route.
+Compare each line with the floorplan. If the two blocks share an edge, or face each
+other across a gap, the connection needs nothing. Touching at a corner does not count.
+Here `u_a` and `u_b` are neighbors, but `u_a` and `u_d` are not, so `a_to_d` needs a
+feedthrough.
+
+`abut` cannot make this comparison, because it does not know where the blocks are. Nets
+that connect a block only to the top module's own ports are not listed.
+
+Once you have a routes file (step 4), give it instead of `--top`, and the list also shows
+which blocks each connection passes through:
+
+```console
+$ abut nets -r routes.toml rtl/*.sv
+net     bits  from  to   via
+a_to_b     1  u_a   u_b  -
+a_to_d     8  u_a   u_d  u_b
+2 net(s) between blocks, 2 connection(s)
+```
+
+Every line with `-` should be between neighbors. If one is not, a route is missing. It
+would otherwise show up only later, as a net the top level has to route.
 
 If many nets need feedthroughs, try another arrangement before going on. Swapping two
 blocks is easier now than after step 7.
@@ -196,7 +216,6 @@ delay the signal by a cycle. Before using registers:
 `abut plan` shows the result without writing anything:
 
 ```console
-$ cd examples/grid2x2
 $ abut plan -r routes.toml rtl/*.sv
 a_to_d: u_a -> u_b -> u_d
   feedthrough in u_b (b): ft_a_to_d_in -> ft_a_to_d_out, 8 bit(s)
@@ -282,5 +301,5 @@ Go back to the earliest step that fixes it:
 | Tiles have many unused feedthroughs | Shared feedthrough names, or groups (step 4) |
 | A net has nowhere to go | Another arrangement (step 2), or another split (step 1) |
 
-After any change to the floorplan, check every route against it again. `abut` cannot
-tell that a route has become wrong.
+After any change to the floorplan, check every route against it again, with
+`abut nets -r routes.toml`. `abut` cannot tell that a route has become wrong.
