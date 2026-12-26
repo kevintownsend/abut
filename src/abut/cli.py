@@ -36,6 +36,8 @@ def main(argv: list[str] | None = None) -> int:
     add_common(nets, routes_required=False)
     nets.add_argument("--ports", action="store_true",
                       help="also list connections to the top module's own ports")
+    nets.add_argument("--open", action="append", default=[], metavar="MODULE",
+                      help="list the blocks inside MODULE instead of MODULE itself (repeatable)")
     add_common(sub.add_parser("plan", help="show the feedthroughs the routes need"))
     route = sub.add_parser("route", help="write the design with feedthroughs inserted")
     add_common(route)
@@ -58,6 +60,8 @@ def _run(args: argparse.Namespace) -> int:
     design = load_design(
         args.sources, args.top or (spec.top if spec else ""),
         include_dirs=args.include_dir, defines=args.define,
+        open_instances=spec.wrappers() if spec else (),
+        open_modules=args.open if args.command == "nets" else (),
     )
 
     plan = plan_feedthroughs(design, spec) if spec else None
@@ -103,6 +107,10 @@ def _report(plan: Plan, repeated: list[str]) -> None:
         if route.not_rerouted:
             print(f"  not rerouted: {route.net} is still read at {', '.join(route.not_rerouted)}")
     for ft in plan.feedthroughs:
+        if ft.inside:
+            print(f"  through {ft.instance} ({ft.module}): {ft.in_port} -> {ft.out_port}, "
+                  f"{ft.width} bit(s), by way of {', '.join(ft.inside)}")
+            continue
         print(f"  feedthrough in {ft.instance} ({ft.module}): {ft.in_port} -> {ft.out_port}, "
               f"{ft.width} bit(s)" + (f", {ft.registers} register(s)" if ft.registers else ""))
     for module in repeated:
@@ -115,7 +123,7 @@ def _report(plan: Plan, repeated: list[str]) -> None:
                 print(f"    unused in {instance}: {', '.join(names)}")
     for warning in plan.warnings:
         print(f"warning: {warning}", file=sys.stderr)
-    print(f"{len(plan.feedthroughs)} feedthrough(s)")
+    print(f"{sum(not ft.inside for ft in plan.feedthroughs)} feedthrough(s)")
     if any(ft.registers for ft in plan.feedthroughs):
         print("registers add clock cycles, so the output does not behave exactly like the input: "
               "verify the output")

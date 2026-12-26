@@ -36,8 +36,8 @@ place next to the blocks they talk to most.
 
 What `abut` and abutment need from the top module:
 
-- **The blocks are instantiated directly in it,** not in a generate loop, an instance
-  array or a wrapper module.
+- **The blocks are instantiated directly in it,** or in a wrapper module that is used once.
+  They cannot be in a generate loop or an instance array.
 - **Named connections to nets, parts of nets or constants,** such as `.from_a(a_to_d)`,
   `.i(bus[7:0])` or `.i({a, b})`. Interfaces are rejected.
 - **Packed types on the nets you route:** vectors or packed structs, not enums (except
@@ -97,6 +97,10 @@ Connections to the top module's own ports are only counted, because clocks and r
 would fill the list. If some blocks are not on the outside, add `--ports` to list them too,
 with `(port)` as one end, and check that each block with one is where the port is. The
 clock is an exception: leave it to clock tree synthesis.
+
+If a module in the list is only a wrapper around blocks that you place separately, name it
+with `--open`, such as `--open cluster`. The list then has the blocks inside it, such as
+`u_cl.u_l`. With a routes file, wrappers that a route goes into are opened too.
 
 `abut` also does not follow a net through logic in the top module, not even a plain
 `assign b = a;`, which some tools that generate top modules write. It says so below the
@@ -202,6 +206,18 @@ with the RTL.
   net = "en"
   via = ["u_t0", "u_t1"]    # u_t0, u_t1 and u_t2 all read it
   ```
+
+- **Blocks inside a wrapper** are written with their path, in `via` and in `to`:
+
+  ```toml
+  [[route]]
+  net = "data"
+  via = ["u_cl.u_l", "u_cl.u_r"]    # two blocks inside u_cl
+  ```
+
+  `abut` adds the ports that the wrapper needs. With `via = ["u_cl"]`, the net crosses the
+  wrapper itself, as one block. See
+  [Blocks inside other blocks](architecture.md#blocks-inside-other-blocks).
 
 - **Neighbors need no route.** Nets that are not in the file are left as they are.
 

@@ -7,6 +7,7 @@ not be next to the driver.
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+from .hierarchy import flatten
 from .model import PORT, Connection, Design, Direction
 from .planner import Plan, Signal, signal_of, unroutable_reason
 
@@ -24,16 +25,19 @@ def block_connections(design: Design, plan: Plan | None = None,
                       ports: bool = False) -> list[BlockConnection]:
     """Every pair of blocks where one drives a net that the other reads.
 
-    With `ports`, the top module's own ports count as a block. The result is sorted by
-    blocks, so that connections between the same two are together.
+    With `ports`, the top module's own ports count as a block. An opened wrapper does not:
+    the blocks inside it do. The result is sorted by blocks, so that connections between the
+    same two are together.
     """
+    design = flatten(design)
     found = set()
     for signal, driver, sink in _pairs(design, ports):
         part = driver.part.common(sink.part)
-        reconnect = plan.reconnect_of(sink, part) if plan else None
+        # Different ways for some of the bits are left out, as nothing goes that way in full.
+        ways = {j.via for j in plan.journeys_to(sink, part)} if plan else {()}
         found.add(BlockConnection(str(signal), part.width,
                                   driver.instance, sink.instance,
-                                  reconnect.via if reconnect else ()))
+                                  ways.pop() if len(ways) == 1 else ()))
     order = {name: i for i, name in enumerate(design.instances)}
     return sorted(found, key=lambda c: (order.get(c.driver, -1), order.get(c.sink, len(order)),
                                         c.net))
@@ -41,6 +45,7 @@ def block_connections(design: Design, plan: Plan | None = None,
 
 def notes(design: Design, ports: bool = False) -> list[str]:
     """What else the user should know: limits of the listed nets, and what is not listed."""
+    design = flatten(design)
     result = []
     noted: set[tuple[str, str]] = set()  # the other reads that a note on a listed net gives
     for signal, _, sink in _pairs(design, ports):

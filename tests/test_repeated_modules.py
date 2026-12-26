@@ -1,5 +1,8 @@
 """Repeated modules: which instances share a layout, and what they leave unused."""
 
+import os
+import subprocess
+import sys
 import tomllib
 
 import pytest
@@ -238,3 +241,16 @@ def test_module_named_by_a_macro_is_not_copied(write_sv, tmp_path):
     spec = routes({"net": "n", "via": ["u_f"]}, modules=(module("block", layout="shared"),))
     _, _, out = route_to(sources, spec, tmp_path / "shared")
     assert trace_to_source(out, "u_t1", "i") == ("u_s1", "o")
+
+
+def test_output_is_the_same_every_time(tmp_path):
+    """Python orders sets of names differently in each run."""
+    row = EXAMPLES / "tile_row"
+    sources = sorted((row / "rtl").glob("*.sv"))
+    found = set()
+    for seed in "123":
+        subprocess.run([sys.executable, "-c", "from abut.cli import main; main()", "route", "-r",
+                        row / "routes.toml", "-o", tmp_path / seed, *sources],
+                       env={**os.environ, "PYTHONHASHSEED": seed}, check=True, capture_output=True)
+        found.add((tmp_path / seed / "top.sv").read_text())
+    assert len(found) == 1
