@@ -157,15 +157,28 @@ def test_pins_are_on_tracks_in_the_block_and_the_top(design, pins, macros):
 
 
 def test_m5_pins_clear_the_power_straps(pins):
-    """BLOCK_grid_strategy.tcl: a pair of straps at 1.5 and 1.692 into the core, every 2.976."""
+    """pdn.tcl: a pair of straps 0.216 wide at 1.5 and 1.788 into the core, every 2.976."""
     core = area("block.mk", "CORE_AREA")
     straps = []
     x = core[0] + Decimal("1.5")
     while x < core[2]:
-        straps += [x, x + Decimal("0.192")]
+        straps += [x, x + Decimal("0.288")]
         x += Decimal("2.976")
     for block_pins in pins.values():
         for name, (layer, shape) in block_pins.items():
             if layer == "M5":
                 assert all(shape[2] < s - Decimal("0.2") or shape[0] > s + Decimal("0.2")
                            for s in straps), name
+
+
+def test_pin_metal_is_drawn(pins):
+    """ASAP7's own map writes pins only as markers, which leaves gaps between the blocks."""
+    lines = [line.split() for line in (ORFS / "layers.map").read_text().splitlines()
+             if line and not line.startswith("#")]
+    gds = {(layer, purpose): (number, datatype) for layer, purposes, number, datatype in lines
+           if datatype == "0" for purpose in purposes.split(",")}
+    for layer in {layer for block in pins.values() for layer, _ in block.values()}:
+        assert gds[layer, "PIN"] == gds[layer, "NET"]
+    for makefile in ("block.mk", "config.mk"):
+        assert re.search(r"^export GDS_LAYER_MAP\s*= \S+/layers.map$",
+                         (ORFS / makefile).read_text(), re.M)
