@@ -57,7 +57,7 @@ def test_routes_branch_after_a_shared_block(two_sinks, tmp_path):
                   {"net": "n", "to": ["u_t2"], "via": ["u_f1", "u_f2"]})
     plan, _, out = route_to(two_sinks, spec, tmp_path / "out")
     assert [ft.instance for ft in plan.feedthroughs] == ["u_f1", "u_f2"]
-    assert {(r.instance, r.new_net) for r in plan.reconnects} == {
+    assert {(r.connection.instance, r.new_net) for r in plan.reconnects} == {
         ("u_t1", "n__ft_u_f1"), ("u_t2", "n__ft_u_f2")}
     for sink in ("u_t1", "u_t2"):
         assert trace_to_source(out, sink, "i") == ("u_s", "o")
@@ -166,7 +166,7 @@ def test_reads_abut_cannot_reroute(write_sv, extra):
         parse_routes(routes({"net": "n", "via": ["u_f"], "to": ["u_t"]})),
     )
     assert plan.routes[0].not_rerouted == [place]
-    assert [r.instance for r in plan.reconnects] == ["u_t"]
+    assert [r.connection.instance for r in plan.reconnects] == ["u_t"]
 
 
 def test_only_unreachable_sinks(write_sv):

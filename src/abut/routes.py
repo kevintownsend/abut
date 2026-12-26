@@ -14,9 +14,9 @@ from .errors import AbutError
 
 @dataclass
 class Route:
-    """The path of one net from its driver to some or all of its sinks."""
+    """The path of one net, or part of one, from its driver to some or all of its sinks."""
 
-    net: str
+    net: str  # such as `bus` or `bus[7:0]`
     via: list[str]  # instances to pass through, in order from the driver
     to: list[str] | None = None  # sink instances this route serves; None means all of them
     feedthrough: str | None = None  # names the feedthroughs it uses; None means after the net
@@ -24,9 +24,9 @@ class Route:
     registers: int = 0  # registers in each of its feedthroughs, one after the other
     own_registers: dict[str, int] = field(default_factory=dict)  # the same, where it differs
 
-    def feedthrough_in(self, instance: str) -> str:
-        """The name of the feedthrough this route uses in one of its blocks."""
-        return self.names.get(instance) or self.feedthrough or self.net
+    def feedthrough_in(self, instance: str) -> str | None:
+        """The name of the feedthrough this route uses in one of its blocks, if it gives one."""
+        return self.names.get(instance) or self.feedthrough
 
     def registers_in(self, instance: str) -> int:
         return self.own_registers.get(instance, self.registers)
@@ -58,7 +58,7 @@ class RouteSpec:
     top: str
     routes: list[Route]
     modules: list[ModuleChoice] = field(default_factory=list)
-    aligned: list[list[str]] = field(default_factory=list)  # nets that must have equal latency
+    aligned: list[list[str]] = field(default_factory=list)  # nets or parts that must have equal latency
 
 
 def load_routes(path: Path) -> RouteSpec:
