@@ -1,6 +1,6 @@
 # 0003: Routes are an input; placement is out of scope
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-25
 
 ## Context

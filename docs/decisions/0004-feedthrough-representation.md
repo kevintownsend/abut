@@ -1,6 +1,7 @@
 # 0004: How a feedthrough appears in the RTL
 
-- **Status:** Proposed
+- **Status:** Accepted, changed in part by [0005](0005-repeated-modules.md) and
+  [0006](0006-registered-feedthroughs.md)
 - **Date:** 2026-12-25
 
 ## Context

@@ -1,6 +1,6 @@
 # 0006: Registered feedthroughs
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-25
 
 ## Context

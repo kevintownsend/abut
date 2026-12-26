@@ -1,6 +1,6 @@
 # 0005: The user chooses which instances of a module share a layout
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-25
 
 ## Context
