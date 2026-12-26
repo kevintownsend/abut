@@ -1,6 +1,6 @@
 # NNNN: Title
 
-- **Status:** Proposed | Accepted | Superseded by NNNN
+- **Status:** Proposed | Accepted | Accepted, changed in part by NNNN | Superseded by NNNN
 - **Date:** YYYY-MM-DD
 
 ## Context

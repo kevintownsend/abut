@@ -11,15 +11,16 @@ per decision, so that the reasoning behind them is not lost.
 3. When it is agreed, set the status to `Accepted`.
 
 Do not rewrite a decision once it is accepted. To change it, write a new one
-and mark the old one `Superseded by NNNN`.
+and mark the old one `Superseded by NNNN`, or `Accepted, changed in part by NNNN` if
+the rest still holds.
 
 ## Index
 
 | No. | Decision | Status |
 | --- | -------- | ------ |
-| [0001](0001-python-and-pyslang.md) | Python, with pyslang as the SystemVerilog frontend | Proposed |
-| [0002](0002-rewrite-by-source-edits.md) | Insert feedthroughs by editing the original source text | Proposed |
-| [0003](0003-routes-file.md) | Routes are an input; placement is out of scope | Proposed |
-| [0004](0004-feedthrough-representation.md) | How a feedthrough appears in the RTL | Proposed |
-| [0005](0005-repeated-modules.md) | The user chooses which instances of a module share a layout | Proposed |
-| [0006](0006-registered-feedthroughs.md) | Registered feedthroughs | Proposed |
+| [0001](0001-python-and-pyslang.md) | Python, with pyslang as the SystemVerilog frontend | Accepted |
+| [0002](0002-rewrite-by-source-edits.md) | Insert feedthroughs by editing the original source text | Accepted |
+| [0003](0003-routes-file.md) | Routes are an input; placement is out of scope | Accepted |
+| [0004](0004-feedthrough-representation.md) | How a feedthrough appears in the RTL | Accepted, changed in part by 0005 and 0006 |
+| [0005](0005-repeated-modules.md) | The user chooses which instances of a module share a layout | Accepted |
+| [0006](0006-registered-feedthroughs.md) | Registered feedthroughs | Accepted |

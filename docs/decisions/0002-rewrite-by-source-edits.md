@@ -1,6 +1,6 @@
 # 0002: Insert feedthroughs by editing the original source text
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-25
 
 ## Context
