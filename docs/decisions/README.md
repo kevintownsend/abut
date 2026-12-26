@@ -6,7 +6,7 @@ per decision, so that the reasoning behind them is not lost.
 ## Adding a decision
 
 1. Copy [`template.md`](template.md) to `NNNN-short-title.md`, using the next
-   free number (for example `0006-pin-placement.md`).
+   free number (for example `0007-pin-placement.md`).
 2. Fill it in and set its status to `Proposed`.
 3. When it is agreed, set the status to `Accepted`.
 
@@ -22,3 +22,4 @@ and mark the old one `Superseded by NNNN`.
 | [0003](0003-routes-file.md) | Routes are an input; placement is out of scope | Proposed |
 | [0004](0004-feedthrough-representation.md) | How a feedthrough appears in the RTL | Proposed |
 | [0005](0005-repeated-modules.md) | The user chooses which instances of a module share a layout | Proposed |
+| [0006](0006-registered-feedthroughs.md) | Registered feedthroughs | Proposed |

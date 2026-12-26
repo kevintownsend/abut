@@ -109,7 +109,7 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
 
 
 def _feedthrough_edits(module: ModuleDef, layout: Layout, plan: Plan, text: bytes) -> list[Edit]:
-    """Add a layout's feedthrough ports and pass-through assignments to its module."""
+    """Add a layout's feedthrough ports, and the wires or registers between them, to its module."""
     if not layout.feedthroughs:
         return []
     if module.ports_close is None:
@@ -126,10 +126,21 @@ def _feedthrough_edits(module: ModuleDef, layout: Layout, plan: Plan, text: byte
         decls.append(f"{indent}output {_logic(width)}{out_port}")
         nets = sorted({ft.net for ft in plan.feedthroughs
                        if ft.name == name and ft.instance in layout.instances})
-        body += (
-            f"\n{indent}// abut: feedthrough for {', '.join(nets)}\n"
-            f"{indent}assign {out_port} = {in_port};\n"
-        )
+        registers = layout.registers[name]
+        if not registers:
+            body += (
+                f"\n{indent}// abut: feedthrough for {', '.join(nets)}\n"
+                f"{indent}assign {out_port} = {in_port};\n"
+            )
+            continue
+        body += f"\n{indent}// abut: registered feedthrough for {', '.join(nets)}\n"
+        stages = [in_port, *(f"ft_{name}_r{i}" for i in range(1, registers)), out_port]
+        for stage in stages[1:-1]:
+            body += f"{indent}{_logic(width)}{stage};\n"
+        body += f"{indent}always_ff @(posedge {layout.clock}) begin\n"
+        for a, b in zip(stages, stages[1:]):
+            body += f"{indent}    {b} <= {a};\n"
+        body += f"{indent}end\n"
     if module.ports_end is not None:
         ports = Edit(module.ports_end, module.ports_end, ",\n" + ",\n".join(decls))
     else:

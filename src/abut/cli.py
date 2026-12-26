@@ -50,7 +50,7 @@ def _run(args: argparse.Namespace) -> int:
     )
 
     plan = plan_feedthroughs(design, spec)
-    _report(plan, [choice.name for choice in spec.modules])
+    _report(plan, [c.name for c in spec.modules if c.layout or c.groups])
     if args.command == "route":
         for path in write_outputs(rewrite(design, plan), args.out):
             print(f"wrote {path}")
@@ -60,12 +60,14 @@ def _run(args: argparse.Namespace) -> int:
 def _report(plan: Plan, repeated: list[str]) -> None:
     for route in plan.routes:
         for sink, path in route.paths.items():
-            print(f"{route.net}: {' -> '.join(path)}")
+            cycles = route.latency[sink]
+            added = f", {cycles} cycle{'' if cycles == 1 else 's'}"
+            print(f"{route.net}: {' -> '.join(path)}{added if any(route.latency.values()) else ''}")
         if route.not_rerouted:
             print(f"  not rerouted: {route.net} is still read at {', '.join(route.not_rerouted)}")
     for ft in plan.feedthroughs:
         print(f"  feedthrough in {ft.instance} ({ft.module}): {ft.in_port} -> {ft.out_port}, "
-              f"{ft.width} bit(s)")
+              f"{ft.width} bit(s)" + (f", {ft.registers} register(s)" if ft.registers else ""))
     for module in repeated:
         layouts = [x for x in plan.layouts if x.module == module]
         count = sum(len(x.instances) for x in layouts)
@@ -75,3 +77,6 @@ def _report(plan: Plan, repeated: list[str]) -> None:
             for instance, names in plan.unused(layout).items():
                 print(f"    unused in {instance}: {', '.join(names)}")
     print(f"{len(plan.feedthroughs)} feedthrough(s)")
+    if any(ft.registers for ft in plan.feedthroughs):
+        print("registers add clock cycles, so the output does not behave exactly like the input: "
+              "verify the output")

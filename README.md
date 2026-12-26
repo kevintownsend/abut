@@ -37,6 +37,10 @@ Run the tests with `.venv/bin/pytest`. If [Verilator](https://verilator.org) 5
 and a C++ compiler are installed, they also lint the routed RTL and check that it
 simulates like the original; without Verilator those tests are skipped.
 
+Feedthroughs are plain wires, so the design behaves as before. For nets that take longer
+than a clock cycle, they can have registers instead; see
+[Registered feedthroughs](docs/architecture.md#registered-feedthroughs).
+
 If a block's module has several instances, the routes file also says which of them
 share one layout and which get their own copy; see
 [examples/tile_row](examples/tile_row/routes.toml) and
