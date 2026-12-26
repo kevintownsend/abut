@@ -1,5 +1,6 @@
 # Shared by the four blocks. ORFS sets DESIGN_NAME and DESIGN_NICKNAME.
 include $(dir $(lastword $(MAKEFILE_LIST)))rtl.mk
+include $(GRID2X2)/orfs/drc.mk
 
 export PLATFORM = asap7
 export SDC_FILE = $(GRID2X2)/orfs/constraint.sdc

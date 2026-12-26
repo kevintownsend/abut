@@ -1,6 +1,7 @@
 # The top module: four abutted blocks inside a ring of standard cell rows, which
 # holds the top level's clock and output buffers. See README.md.
 include $(dir $(lastword $(MAKEFILE_LIST)))rtl.mk
+include $(GRID2X2)/orfs/drc.mk
 
 export PLATFORM        = asap7
 export DESIGN_NAME     = top
