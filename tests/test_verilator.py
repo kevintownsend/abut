@@ -43,8 +43,8 @@ def run(*args) -> str:
     return result.stdout
 
 
-def lint(sources: list[Path]) -> None:
-    run("verilator", "--lint-only", "-Wall", "--top-module", "top", *sources)
+def lint(sources: list[Path], *flags: str) -> None:
+    run("verilator", "--lint-only", "-Wall", *flags, "--top-module", "top", *sources)
 
 
 def simulate(sources: list[Path], outputs: dict[str, int], work: Path) -> list[str]:
@@ -98,6 +98,41 @@ GRID = EXAMPLES / "grid2x2"
 GRID_SOURCES = sorted((GRID / "rtl").glob("*.sv"))
 GRID_ROUTES = tomllib.loads((GRID / "routes.toml").read_text())
 GRID_OUTPUTS = {"flag_q": 1, "data_q": 8, "count": 4}
+
+
+def test_tile_row(tmp_path):
+    """Every way of sharing layouts leaves the behavior of the row unchanged."""
+    sources = sorted((EXAMPLES / "tile_row" / "rtl").glob("*.sv"))
+    reuse = tomllib.loads((EXAMPLES / "tile_row" / "routes.toml").read_text())
+    entries = [{"net": r["net"], "via": r["via"]} for r in reuse["route"]]
+    groups = [{"name": "tile", "instances": ["u_t0", "u_t1"]},
+              {"name": "tile_right", "instances": ["u_t2", "u_t3"]}]
+    # Each net uses a different feedthrough in every tile it crosses.
+    turning = [{"net": r["net"],
+                "via": [{"instance": i, "feedthrough": f"f{(int(r['feedthrough'][-1]) + int(i[-1])) % 3}"}
+                        for i in r["via"]]} for r in reuse["route"]]
+    variants = {
+        "reuse": reuse,
+        "turning": routes(*turning, modules=({"name": "tile", "layout": "shared"},)),
+        "shared": routes(*entries, modules=({"name": "tile", "layout": "shared"},)),
+        "unique": routes(*entries, modules=({"name": "tile", "layout": "unique"},)),
+        "groups": routes(*entries, modules=({"name": "tile", "groups": groups},)),
+    }
+    designs = {"before": sources}
+    for name, spec in variants.items():
+        designs[name] = route_to(sources, spec, tmp_path / name)[1]
+        # Open outputs of unused feedthroughs, and copies in the original's file, are intended.
+        lint(designs[name], "-Wno-PINCONNECTEMPTY", "-Wno-DECLFILENAME")
+    outputs = {f"out{i}": 8 for i in range(4)}
+    with ThreadPoolExecutor() as pool:
+        runs = {name: pool.submit(simulate, files, outputs, tmp_path / f"sim_{name}")
+                for name, files in designs.items()}
+        results = {name: future.result() for name, future in runs.items()}
+    # Each output has its own values, so swapped connections would show.
+    columns = list(zip(*(line.split()[1:] for line in results["before"])))
+    assert len(set(columns)) == 4 and all(len(set(c)) > 1 for c in columns)
+    for name in variants:
+        assert results[name] == results["before"], name
 
 
 @pytest.mark.parametrize("via", ["u_b", "u_c"])

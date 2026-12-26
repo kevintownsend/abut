@@ -130,6 +130,7 @@ class _Builder:
             modules=modules,
             nets=nets,
             files=self.files,
+            definitions={d.name for d in self.compilation.getDefinitions()},
         )
 
     def _count_instances(self, top) -> Counter:
@@ -156,6 +157,7 @@ class _Builder:
     def _instance(self, member) -> Instance:
         s = member.syntax  # HierarchicalInstanceSyntax: `u_x (...)`
         kinds = [type(c).__name__ for c in s.connections]
+        name = s.parent.type.range
         return Instance(
             name=member.name,
             module=member.definition.name,
@@ -163,12 +165,25 @@ class _Builder:
             close_paren=s.closeParen.location.offset,
             has_connections=any(k != "Token" for k in kinds),
             uses_ordered_ports="OrderedPortConnectionSyntax" in kinds,
+            module_name=Span(
+                self._file(name.start, name.end), name.start.offset, name.end.offset
+            ),
+            parameters=tuple(
+                (p.name, str(p.value if hasattr(p, "value") else p.targetType.type))
+                for p in member.body.parameters
+                if not p.isLocalParam
+            ),
         )
 
     def _module(self, definition, count: int) -> ModuleDef:
         s = definition.syntax
         ports = s.header.ports
         ports_end = ports_close = None
+        names = [s.header.name.range]
+        if s.blockName is not None:
+            names.append(s.blockName.name.range)
+        copied = [s.sourceRange.start, s.sourceRange.end]
+        copied += [location for n in names for location in (n.start, n.end)]
         edited = [s.endmodule.location]  # everywhere a feedthrough adds text
         if ports is not None and type(ports).__name__ == "AnsiPortListSyntax":
             ports_close = ports.closeParen.location.offset
@@ -192,6 +207,10 @@ class _Builder:
             ports_end=ports_end,
             ports_close=ports_close,
             endmodule=s.endmodule.location.offset,
+            start=s.sourceRange.start.offset,
+            end=s.sourceRange.end.offset,
+            can_copy=self._file(*copied, *edited) is not None,
+            name_spans=[(n.start.offset, n.end.offset) for n in names],
             instance_count=count,
         )
 

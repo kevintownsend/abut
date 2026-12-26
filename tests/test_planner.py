@@ -104,7 +104,7 @@ def test_net_on_a_top_level_port(write_sv):
     plan_error(sources, {"net": "n", "via": ["u_f"]}, match="top-level port")
 
 
-def test_multiply_instantiated_module_needs_uniquification(write_sv):
+def test_repeated_module_needs_a_choice(write_sv):
     top = """
     module top ();
         logic n;
@@ -115,7 +115,7 @@ def test_multiply_instantiated_module_needs_uniquification(write_sv):
     endmodule
     """
     sources = write_sv(top=top, source=SOURCE, sink=SINK, empty=EMPTY)
-    plan_error(sources, {"net": "n", "via": ["u_f"]}, match="uniquification")
+    plan_error(sources, {"net": "n", "via": ["u_f"]}, match=r"Add a \[\[module\]\] entry")
 
 
 def test_routes_for_another_top(two_sinks):

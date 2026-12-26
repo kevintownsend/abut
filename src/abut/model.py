@@ -76,6 +76,10 @@ class ModuleDef:
     ports_end: int | None  # end of the last ANSI port, None if no ANSI ports
     ports_close: int | None  # the `)` closing the port list
     endmodule: int  # the `endmodule` keyword
+    start: int  # the whole definition, for copying it
+    end: int
+    can_copy: bool  # False if the text at its start, end or name cannot be edited
+    name_spans: list[tuple[int, int]]  # its name, in the header and after `endmodule :`
     instance_count: int  # number of instances of it in the whole design
 
 
@@ -89,6 +93,8 @@ class Instance:
     close_paren: int  # the `)` closing its port connections
     has_connections: bool
     uses_ordered_ports: bool
+    module_name: Span  # `mod` in `mod u_x (...), u_y (...);`, shared by u_x and u_y
+    parameters: tuple[tuple[str, str], ...]  # names and values
 
 
 @dataclass
@@ -100,3 +106,4 @@ class Design:
     modules: dict[str, ModuleDef]
     nets: dict[str, Net]
     files: list[Path]
+    definitions: set[str]  # the names of all modules
