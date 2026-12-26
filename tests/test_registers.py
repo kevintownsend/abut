@@ -4,7 +4,6 @@ import pytest
 
 from abut.cli import main
 from abut.errors import AbutError
-
 from conftest import SINK, SOURCE, route_to, routes, trace_to_source
 
 BLOCK = """

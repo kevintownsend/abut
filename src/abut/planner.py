@@ -5,6 +5,7 @@ not edit any source; the rewriter applies the plan. Keeping the two apart
 lets a plan be reported, checked or serialized before anything is written.
 """
 
+import itertools
 from dataclasses import dataclass, field
 
 from .errors import AbutError
@@ -327,7 +328,7 @@ def unroutable_reason(signal: Signal) -> str | None:
     parts = [signal_of(net, d.part) for d in drivers]
     if not drivers or any(p is None or p.part.covers(signal.part) for p in parts):
         return f"has {len(drivers)} instance drivers (expected 1)"
-    found = ", ".join(f"{d.instance} drives `{p}`" for d, p in zip(drivers, parts))
+    found = ", ".join(f"{d.instance} drives `{p}`" for d, p in zip(drivers, parts, strict=True))
     return f"is not driven as a whole by one port ({found}); route those parts instead"
 
 
@@ -395,7 +396,7 @@ def _route_signal(design: Design, signal: Signal, routes: list[Route], plan: Pla
     # by several paths gets one feedthrough, not one per sink.
     parent: dict[str, str] = {}
     for path in paths.values():
-        for a, b in zip(path, path[1:]):
+        for a, b in itertools.pairwise(path):
             if parent.setdefault(b, a) != a:
                 raise AbutError(
                     f"net `{signal}` reaches {b} from both {parent[b]} and {a}; its routes "

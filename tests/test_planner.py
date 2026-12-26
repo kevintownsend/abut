@@ -6,7 +6,6 @@ from abut.errors import AbutError
 from abut.frontend import load_design
 from abut.planner import plan_feedthroughs
 from abut.routes import parse_routes
-
 from conftest import EMPTY, SINK, SOURCE, route_to, routes, trace_to_source
 
 EMPTY2 = EMPTY.replace("module empty", "module empty2")

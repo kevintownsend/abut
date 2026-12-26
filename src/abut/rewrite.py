@@ -6,6 +6,7 @@ macros, `ifdef`s) comes through unchanged. Regenerating the files from the
 elaborated design would lose all of that.
 """
 
+import itertools
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -107,7 +108,8 @@ def _declaration_edits(design: Design, plan: Plan, file: Path, text: bytes) -> l
         if declaration.type is None:
             raise AbutError(
                 f"net `{original}` needs another net of the same type, but its declaration cannot "
-                "be repeated; declare it outside macros and included files, with a typedef for any enum"
+                "be repeated; declare it outside macros and included files, with a typedef for "
+                "any enum"
             )
         # Normally before the first instance, but not before what the type may depend on.
         after = declaration.span.file == file and declaration.span.start > design.decl_insert
@@ -162,7 +164,7 @@ def _feedthrough_edits(module: ModuleDef, layout: Layout, plan: Plan, text: byte
         for stage in stages[1:-1]:
             body += f"{indent}{_logic(width)}{stage};\n"
         body += f"{indent}always_ff @(posedge {layout.clock}) begin\n"
-        for a, b in zip(stages, stages[1:]):
+        for a, b in itertools.pairwise(stages):
             body += f"{indent}    {b} <= {a};\n"
         body += f"{indent}end\n"
     if module.ports_end is not None:
@@ -191,7 +193,7 @@ def write_outputs(new_text: dict[Path, str], out_dir: Path) -> list[Path]:
 def _apply(path: Path, text: bytes, edits: list[Edit]) -> bytes:
     # Apply from the end of the file backwards so earlier offsets stay valid.
     ordered = sorted(edits, key=lambda e: (e.start, e.end), reverse=True)
-    for later, earlier in zip(ordered, ordered[1:]):
+    for later, earlier in itertools.pairwise(ordered):
         if earlier.end > later.start:
             raise AbutError(f"internal error: overlapping edits in {path}")
     for e in ordered:

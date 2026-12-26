@@ -38,7 +38,8 @@ def main(argv: list[str] | None = None) -> int:
     route = sub.add_parser("route", help="write the design with feedthroughs inserted")
     add_common(route)
     # --out-dir is the name OpenROAD-flow-scripts uses; see docs/openroad.md.
-    route.add_argument("-o", "--out", "--out-dir", type=Path, required=True, help="output directory")
+    route.add_argument("-o", "--out", "--out-dir", type=Path, required=True,
+                       help="output directory")
 
     args = parser.parse_args(argv)
     if not args.routes and not args.top:
@@ -74,10 +75,10 @@ def _list_nets(design: Design, plan: Plan | None) -> None:
     rows += [(c.net, str(c.width), c.driver, c.sink, ", ".join(c.via) or "-") for c in connections]
     if plan is None:
         rows = [row[:-1] for row in rows]
-    widths = [max(map(len, column)) for column in zip(*rows)]
+    widths = [max(map(len, column)) for column in zip(*rows, strict=True)]
     for row in rows:
         cells = [text.rjust(w) if i == 1 else text.ljust(w)
-                 for i, (text, w) in enumerate(zip(row, widths))]
+                 for i, (text, w) in enumerate(zip(row, widths, strict=True))]
         print("  ".join(cells).rstrip())
     nets = len({c.net for c in connections})
     print(f"{nets} net(s) between blocks, {len(connections)} connection(s)")

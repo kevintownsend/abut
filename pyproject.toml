@@ -14,7 +14,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = [
+    "pytest>=8",
+    "ruff~=0.17.8",  # a newer minor version can add rules, so update it on purpose
+]
 
 [project.scripts]
 abut = "abut.cli:main"
@@ -24,3 +27,18 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",  # style
+    "F",  # unused and undefined names
+    "I",  # import order
+    "B",  # likely bugs
+    "C4", "SIM", "UP",  # simpler or more modern ways to write something
+    "PLE", "PLW",  # Pylint's errors and warnings
+    "RUF",  # Ruff's own rules
+]

@@ -7,7 +7,6 @@ from abut.cli import main
 from abut.errors import AbutError
 from abut.frontend import load_design
 from abut.parts import NetType, Part, parse_part
-
 from conftest import route_to, routes
 
 BIT = NetType(1)
