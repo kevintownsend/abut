@@ -91,8 +91,9 @@ class _Builder:
                 symbols[member.name] = member
                 nets[member.name] = Net(
                     name=member.name,
-                    width=member.type.bitWidth,
+                    width=member.type.bitstreamWidth,
                     is_top_port=member.name in top_ports,
+                    type_problem=_type_problem(member.type),
                 )
                 continue
             if member.kind != ast.SymbolKind.Instance:
@@ -340,6 +341,29 @@ def _targets(expr) -> list:
         elif e.kind in _SELECTS:
             todo.append(e.value)
     return names
+
+
+def _type_problem(type_) -> str | None:
+    """Why `logic` ports cannot carry a type, as the end of "the net ...", or None.
+
+    A `logic` vector does not convert back to an enum without a cast, nor to an
+    unpacked type at all, and it rounds a real number.
+    """
+    if type_.isEnum:
+        return "is an enum, which cannot pass through a feedthrough yet unless in a packed struct"
+    if type_.isIntegral:
+        return None
+    if type_.isFloating:
+        kind = "a real number"
+    elif type_.isString:
+        kind = "a string"
+    elif type_.isUnpackedArray:
+        kind = "an unpacked array"
+    elif type_.isUnpackedStruct:
+        kind = "an unpacked struct"
+    else:
+        kind = f"of type `{type_}`"
+    return f"is {kind}; only packed types can pass through a feedthrough"
 
 
 def _is_constant(expr) -> bool:
