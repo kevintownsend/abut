@@ -511,3 +511,80 @@ def test_passing_on_a_net_that_is_read(write_sv, tmp_path, registers):
         delay = tile * registers
         assert len(set(first)) > 50
         assert second[delay:] == first[:CYCLES - delay], tile
+
+
+NESTED_TOP = """
+module cluster (
+    input  logic        clk,
+    input  logic [7:0]  cfg_i,
+    input  logic [15:0] pair,
+    output logic [7:0]  y,
+    output logic [7:0]  z
+);
+    logic [7:0] q;
+    counter  #(.W(8)) u_l (.clk(clk), .o(q));
+    mix               u_r (.clk(clk), .a(cfg_i), .b(q), .y(y));
+    mix2              u_s (.clk(clk), .a(pair[15:8]), .b(pair[7:0]), .y(z));
+endmodule
+
+module top (input logic clk, output logic [7:0] y0, output logic [7:0] y1, output logic [7:0] y2);
+    logic [7:0] data, cfg, inner;
+    count3   u_a  (.clk(clk), .o(data));
+    count5   u_c  (.clk(clk), .o(cfg));
+    cluster  u_cl (.clk(clk), .cfg_i(cfg), .pair({cfg, data}), .y(inner), .z(y2));
+    register #(.W(8)) u_d (.clk(clk), .i(data), .q(y1));
+    register2         u_e (.clk(clk), .i(inner), .q(y0));
+endmodule
+"""
+
+
+def nested_sources(write_sv):
+    cluster, top = NESTED_TOP.split("endmodule\n", 1)
+
+    def mix(name):
+        return f"""
+module {name} (input logic clk, input logic [7:0] a, input logic [7:0] b, output logic [7:0] y);
+    always_ff @(posedge clk) y <= (a ^ (b << 1)) + 8'd1;
+endmodule
+"""
+
+    def count(n):
+        return f"""
+module count{n} (input logic clk, output logic [7:0] o);
+    always_ff @(posedge clk) o <= o + 8'd{n};
+endmodule
+"""
+    register2 = REGISTER.replace("module register", "module register2").replace("W = 1", "W = 8")
+    return write_sv(top=top, cluster=cluster + "endmodule\n", counter=COUNTER,
+                    register=REGISTER, register2=register2, mix=mix("mix"), mix2=mix("mix2"),
+                    count3=count(3), count5=count(5))
+
+
+def test_nested_blocks(write_sv, tmp_path):
+    """Through a wrapper, into it, out of it, and to a part of one of its ports."""
+    spec = routes({"net": "data", "via": ["u_cl.u_l", "u_cl.u_r"], "to": ["u_d"]},
+                  {"net": "cfg", "via": ["u_d"], "to": ["u_cl"]},
+                  {"net": "inner", "via": ["u_cl.u_l", "u_cl.u_s", "u_d"]},
+                  {"net": "u_cl.q", "via": ["u_cl.u_s"]})
+    sources = nested_sources(write_sv)
+    plan, routed, _ = route_to(sources, spec, tmp_path / "routed")
+    assert sum(not ft.inside for ft in plan.feedthroughs) == 7
+    lint(routed, "-Wno-UNUSEDSIGNAL")  # only half of `pair` goes through u_l
+    before, after = simulate_both(sources, routed, {"y0": 8, "y1": 8, "y2": 8}, tmp_path)
+    assert len(set(before)) > 50
+    assert after == before
+
+
+def test_registers_in_nested_blocks(write_sv, tmp_path):
+    sources = nested_sources(write_sv)
+    spec = routes({"net": "data", "via": ["u_cl.u_l", "u_cl.u_r"], "to": ["u_d"],
+                   "registers": 1},
+                  modules=({"name": "counter", "clock": "clk"}, {"name": "mix", "clock": "clk"}))
+    plan, routed, _ = route_to(sources, spec, tmp_path / "routed")
+    assert plan.routes[0].latency == {"u_d": 2}
+    lint(routed, "-Wno-UNUSEDSIGNAL")  # it continues only half of `pair`
+    before, after = simulate_both(sources, routed, {"y0": 8, "y1": 8, "y2": 8}, tmp_path)
+    y0, y1, y2 = ([line.split()[i] for line in before] for i in (1, 2, 3))
+    r0, r1, r2 = ([line.split()[i] for line in after] for i in (1, 2, 3))
+    assert (r0, r2) == (y0, y2)
+    assert len(set(y1)) > 50 and r1[2:] == y1[:-2]

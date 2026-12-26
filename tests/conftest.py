@@ -21,10 +21,10 @@ def routes(*entries: dict, modules: tuple[dict, ...] = (),
 def route_to(sources: list[Path], routes: dict, out: Path):
     """Run the whole flow; return (plan, output files, design re-read from the output)."""
     spec = parse_routes(routes)
-    design = load_design(sources, spec.top)
+    design = load_design(sources, spec.top, open_instances=spec.wrappers())
     plan = plan_feedthroughs(design, spec)
     written = write_outputs(rewrite(design, plan), out)
-    return plan, written, load_design(written, spec.top)
+    return plan, written, load_design(written, spec.top, open_instances=spec.wrappers())
 
 
 def driver_of(design, net: str):

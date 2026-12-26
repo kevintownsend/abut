@@ -62,6 +62,20 @@ class RouteSpec:
     # Nets or parts that must have equal latency.
     aligned: list[list[str]] = field(default_factory=list)
 
+    def wrappers(self) -> set[str]:
+        """The paths of the instances that it looks inside.
+
+        A net such as `req.addr` adds `req` too, which is not an instance.
+        """
+        names = [n for r in self.routes for n in [r.net, *r.via, *(r.to or [])]]
+        names += [n for nets in self.aligned for n in nets]
+        names += [i for m in self.modules for g in m.groups or [] for i in g.instances]
+        found = set()
+        for name in names:
+            parts = name.partition("[")[0].split(".")
+            found |= {".".join(parts[:i]) for i in range(1, len(parts))}
+        return found
+
 
 def load_routes(path: Path) -> RouteSpec:
     try:

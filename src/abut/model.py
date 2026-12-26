@@ -1,20 +1,31 @@
 """The design model that the planner and the rewriter work on.
 
 The model is independent of pyslang: the frontend fills it in, and nothing
-downstream of the frontend imports pyslang. It describes the top module only:
-its child instances and the nets that connect them. Each element keeps the
-source locations the rewriter needs to edit the original text. A `file` of None
-means the text comes from a macro or an included file, so it cannot be edited.
+downstream of the frontend imports pyslang. It describes one module: its child
+instances and the nets that connect them. That is the top module, and a wrapper
+that is opened, to reach the blocks inside it, has a `Design` of its own.
+
+Instances are named by their path from the top module, such as `u_cl.u_l`. Nets
+have the name they have in their module.
+
+Each element keeps the source locations the rewriter needs to edit the original
+text. A `file` of None means the text comes from a macro or an included file, so
+it cannot be edited.
 """
 
-from dataclasses import dataclass, field
+from __future__ import annotations
+
+from collections.abc import Collection, Iterator
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 
 from .parts import NetType, Part
 
-# Stands for the top module's own port where a connection or a path names an instance.
+# Stands for the module's own port where a connection or a path names an instance.
 PORT = "(port)"
+# The same, for an output that the planner adds to a wrapper.
+NEW_OUTPUT = "(new output)"
 
 
 class Direction(Enum):
@@ -34,12 +45,12 @@ class Span:
 
 @dataclass
 class Connection:
-    """A net of the top module, or a part of one, in the connection of an instance's port.
+    """A net of the module, or a part of one, in the connection of an instance's port.
 
     A port has several of these if it connects to a concatenation.
 
-    A net that is a port of the top module has one for that port too, with `PORT` as its
-    instance. Its direction is as the net sees it: an input of the top drives the net.
+    A net that is a port of the module has one for that port too, with `PORT` as its
+    instance. Its direction is as the net sees it: an input of the module drives the net.
     """
 
     instance: str
@@ -53,6 +64,8 @@ class Connection:
     #   .*     insert `, .p(net)` at the end of the list; it takes precedence over `.*`
     expr: Span
     template: str = "{}"
+    # The lowest bit of the port that `part` connects to, or None if that is not simple.
+    port_low: int | None = 0
 
 
 @dataclass(frozen=True)
@@ -74,14 +87,14 @@ class Declaration:
 
 @dataclass
 class Net:
-    """A net (or variable) declared in the top module."""
+    """A net (or variable) declared in the module."""
 
     name: str
     type: NetType
     declaration: Declaration
     connections: list[Connection] = field(default_factory=list)
     # Where anything but a port of a direct child instance uses the net: logic in
-    # the top module, instances in generate blocks, hierarchical references.
+    # the module, instances in generate blocks, hierarchical references.
     # The rewriter cannot move these.
     other_reads: list[Use] = field(default_factory=list)
     other_drivers: list[Use] = field(default_factory=list)
@@ -122,9 +135,9 @@ class ModuleDef:
 
 @dataclass
 class Instance:
-    """A child instance of the top module."""
+    """A child instance of the module."""
 
-    name: str
+    name: str  # its path from the top module
     module: str
     file: Path | None
     close_paren: int  # the `)` closing its port connections
@@ -136,14 +149,32 @@ class Instance:
 
 @dataclass
 class Design:
-    top: str
+    top: str  # the module's name
     top_file: Path | None
-    decl_insert: int  # where new top-level net declarations go
+    decl_insert: int  # where new net declarations go
     instances: dict[str, Instance]
     modules: dict[str, ModuleDef]
     nets: dict[str, Net]
     files: list[Path]
     definitions: set[str]  # the names of all modules
-    # Instances in the top module's generate blocks, as `u_x at file:line`. The rest of the
+    # Instances in the module's generate blocks, as `u_x at file:line`. The rest of the
     # model leaves them out.
     generated: list[str]
+    path: str = ""  # of the instance it describes; empty for the top module
+    parent: Design | None = None
+    wrappers: dict[str, Design] = field(default_factory=dict)  # the instances that are opened
+
+    def scopes(self) -> Iterator[Design]:
+        """This module and every opened wrapper in it."""
+        yield self
+        for wrapper in self.wrappers.values():
+            yield from wrapper.scopes()
+
+    def opened_to(self, paths: Collection[str]) -> Design:
+        """The same design, with only these wrappers opened. It shares its nets."""
+        return replace(self, wrappers={
+            path: w.opened_to(paths) for path, w in self.wrappers.items() if path in paths})
+
+    def qualified(self, name: str) -> str:
+        """The name that the routes file uses for a net or an instance of this module."""
+        return f"{self.path}.{name}" if self.path else name

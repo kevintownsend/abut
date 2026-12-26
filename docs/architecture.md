@@ -11,7 +11,7 @@ before it, and only the frontend knows about pyslang.
 
 | Stage | Module | Does |
 | ----- | ------ | ---- |
-| Frontend | `frontend.py` | Parses and elaborates the sources with pyslang and builds the `Design` model (`model.py`): the top module's instances, its nets, and the source location of everything the rewriter may edit. |
+| Frontend | `frontend.py` | Parses and elaborates the sources with pyslang and builds the `Design` model (`model.py`): the instances and nets of the top module and of each wrapper that is opened, and the source location of everything the rewriter may edit. |
 | Routes | `routes.py` | Reads the routes file: which blocks each net passes through. |
 | Planner | `planner.py` | Checks the routes against the design and turns them into feedthroughs and reconnections. It changes nothing. |
 | Rewriter | `rewrite.py` | Applies the plan as text edits to the original files. |
@@ -19,6 +19,10 @@ before it, and only the frontend knows about pyslang.
 `abut nets` stops before the rewriter. It lists the connections between blocks
 (`connections.py`), and their routes if there is a routes file. It notes what it leaves out:
 connections through logic in the top module, blocks in generate blocks, and `inout`s.
+
+`hierarchy.py` follows nets through the ports of wrappers. `abut nets`, and the planner's
+checks of clocks and latency, use it to see the blocks at all levels as if they were in one
+module.
 
 `abut` does not place blocks or choose paths; see
 [decision 0003](decisions/0003-routes-file.md).
@@ -130,6 +134,30 @@ change.
 In the model, a port is a connection of its net like those of the blocks, with `PORT` in
 place of an instance.
 
+## Blocks inside other blocks
+
+A route can go through blocks inside a **wrapper**, a module that is itself made of blocks
+([decision 0010](decisions/0010-nested-blocks.md)). It names them by their path:
+
+```toml
+[[route]]
+net = "data"
+via = ["u_cl.u_l", "u_cl.u_r"]
+```
+
+- The planner splits the route into one piece for each module. In the top module, `u_cl` gets
+  `ft_data_in` and `ft_data_out`, like any block. Inside it, they are not joined by an
+  `assign`: the piece there goes from one to the other, through `u_l` and `u_r`.
+- If the wrapper already has a port for the net, the route uses that instead of a new one.
+- A net has the name it has where it is highest. One that stays in the wrapper is written
+  `u_cl.q`.
+- Blocks in the wrapper that read the net, and are on no route, get it where it enters. The
+  report lists them if that is after another block.
+- A net leaves the wrapper that drives it by one port. If a route takes it through another
+  block first, everything outside that reads it needs a route that does the same.
+
+A wrapper is only opened if the routes file names something in it, or for `abut nets --open`.
+
 ## Repeated modules
 
 Adding a feedthrough to a module changes all its instances. If a module has several,
@@ -169,8 +197,10 @@ says, and `abut` does not check for this.
 
 Each of these stops with an error that names the limit, not wrong output.
 
-- Only the top module's direct children can be routed through; hierarchy below them is
-  opaque.
+- Routes into a wrapper need it to be the only instance of its module.
+- A net can enter a wrapper once and leave it once, and enters by one port: a wrapper that
+  connects two ports to a net cannot be routed into for that net. A net that stays inside a
+  wrapper cannot be routed through a block outside it.
 - Logic in a port connection, such as `.p(a & b)` or `.p(bus[i])`, stays on the original
   net. Interfaces are rejected.
 - All bits of a route must come from one port, and each sink's connection must read only
@@ -183,15 +213,16 @@ Each of these stops with an error that names the limit, not wrong output.
 - A module that needs a feedthrough must have an ANSI port list.
 - Instances that get different copies of a module must be declared in separate
   statements, not `tile u_t0 (...), u_t1 (...);`.
-- A module that also has instances below the top's direct children can get
-  feedthroughs only in copies, because editing it would change those instances too.
+- A module that also has instances where `abut` does not look (in generate blocks, or in
+  wrappers that no route goes into) can get feedthroughs only in copies, because editing it
+  would change those instances too.
 - `inout`s and nets with several drivers cannot be routed.
 - A top-level port must have the same name as its net, unlike `input .p(n)`. A net cannot be
   routed to an output port if logic in the top module reads it too, nor straight from an
   input to an output.
 - Text that comes from a macro or an included file cannot be edited.
-- Only sinks on the top module's direct child instances can be rerouted. If a net is also
-  read elsewhere (logic in the top module, instances in generate blocks,
+- Only sinks on direct child instances of the top module or a wrapper can be rerouted. If a
+  net is also read elsewhere there (logic, instances in generate blocks,
   hierarchical references), its route must list the sinks it goes `to`; the
   other reads stay on the original net, and `abut` reports them.
 - All registers on a net must be on the same clock. `abut` cannot check that the net's

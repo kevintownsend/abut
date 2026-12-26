@@ -7,7 +7,7 @@ exact source ranges for every piece of syntax, which the rewriter needs.
 
 import re
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from pathlib import Path
 
 from pyslang import Bag, DiagnosticEngine, SourceManager, ast, parsing, syntax
@@ -54,8 +54,14 @@ def load_design(
     top: str,
     include_dirs: Sequence[Path] = (),
     defines: Sequence[str] = (),
+    open_instances: Collection[str] = (),
+    open_modules: Collection[str] = (),
 ) -> Design:
-    """Elaborate `files`. Each define is `NAME` (meaning 1) or `NAME=VALUE`."""
+    """Elaborate `files`. Each define is `NAME` (meaning 1) or `NAME=VALUE`.
+
+    `open_instances` are paths of instances to look inside, such as `u_cl`. Any that do not
+    exist are left out. `open_modules` opens every instance of a module.
+    """
     files = [Path(f) for f in files]
     source_manager = SourceManager()
     for d in include_dirs:
@@ -77,12 +83,39 @@ def load_design(
         report = DiagnosticEngine.reportAll(compilation.sourceManager, diagnostics)
         raise AbutError(f"the design has errors:\n{report}")
 
-    return _Builder(compilation, files).build(top)
+    root = compilation.getRoot()
+    tops = {t.name: t for t in root.topInstances}
+    if top not in tops:
+        found = ", ".join(sorted(tops)) or "none"
+        raise AbutError(f"top module '{top}' not found (top modules found: {found})")
+
+    def build(symbol, path: str, parent: Design | None) -> Design:
+        builder = _Builder(compilation, files, tops[top], path)
+        design = builder.build(symbol)
+        design.parent = parent
+        for inst in design.instances.values():
+            if inst.name in open_instances or inst.module in open_modules:
+                child = builder.children[inst.name]
+                design.wrappers[inst.name] = build(child, inst.name, design)
+        return design
+
+    design = build(tops[top], "", None)
+    opened = {scope.top for scope in design.scopes()} - {design.top}
+    for name in open_modules:
+        if name not in opened:
+            raise AbutError(f"module `{name}` cannot be opened: it has no instances in the top "
+                            "module, or in another module that is opened")
+    return design
 
 
 class _Builder:
-    def __init__(self, compilation: ast.Compilation, files: list[Path]):
+    """Builds the model of one module: the top module, or a wrapper in it."""
+
+    def __init__(self, compilation: ast.Compilation, files: list[Path], root, path: str):
         self.compilation = compilation
+        self.root = root  # the top module's instance
+        self.path = path
+        self.children: dict[str, ast.Symbol] = {}  # the pyslang symbol of each instance
         self.sm = compilation.sourceManager
         self.files = files
         # pyslang may report a file under a different spelling of its path;
@@ -91,14 +124,15 @@ class _Builder:
         self._symbols: dict[str, ast.Symbol] = {}  # the pyslang symbol of each net
         self._connected: set[tuple] = set()  # the names that are in a net's `connections`
 
-    def build(self, top_name: str) -> Design:
-        root = self.compilation.getRoot()
-        tops = {t.name: t for t in root.topInstances}
-        if top_name not in tops:
-            found = ", ".join(sorted(tops)) or "none"
-            raise AbutError(f"top module '{top_name}' not found (top modules found: {found})")
-        top = tops[top_name]
-        counts = self._count_instances(top)
+    def _qualified(self, name: str) -> str:
+        return f"{self.path}.{name}" if self.path else name
+
+    @property
+    def _module_text(self) -> str:
+        return self.path or "the top module"
+
+    def build(self, top) -> Design:
+        counts = self._count_instances(self.root)
         # To evaluate the bounds of selects, which may use parameters.
         self._context = ast.EvalContext(ast.ASTContext(top.body, ast.LookupLocation.max))
 
@@ -111,7 +145,8 @@ class _Builder:
 
         for member in top.body:
             if member.kind == ast.SymbolKind.InstanceArray:
-                raise AbutError(f"instance arrays are not supported yet: {member.name}")
+                raise AbutError("instance arrays are not supported yet: "
+                                + self._qualified(member.name))
             if member.kind in (ast.SymbolKind.Net, ast.SymbolKind.Variable):
                 self._symbols[member.name] = member
                 net = Net(
@@ -135,6 +170,7 @@ class _Builder:
 
             inst = self._instance(member)
             instances[inst.name] = inst
+            self.children[inst.name] = member
             hier = member.syntax.parent  # the whole `mod u_x (...);` statement
             if first_instance is None:  # members come in source order
                 first_instance = hier.sourceRange.start
@@ -146,19 +182,25 @@ class _Builder:
             for pc in member.portConnections:
                 self._connection(member, pc, nets)
 
-        self._other_uses(top, nets)
+        self._other_uses(nets)
 
         if first_instance is None:
-            raise AbutError(f"top module '{top_name}' has no instances")
+            if self.path:
+                raise AbutError(f"{self.path} (module `{top.definition.name}`) has no blocks "
+                                "inside it")
+            raise AbutError(f"top module '{top.name}' has no instances")
         top_file = self._file(first_instance)
         decl_insert = 0
         if top_file is not None:
             # New declarations go on their own line, just before the first instance.
             text = top_file.read_bytes()
             decl_insert = text.rfind(b"\n", 0, first_instance.offset) + 1
+            header = top.definition.syntax.header.sourceRange.end
+            if self._file(header) == top_file and decl_insert < header.offset:
+                decl_insert = first_instance.offset  # the module's header is on that line too
 
         return Design(
-            top=top_name,
+            top=top.definition.name,
             top_file=top_file,
             decl_insert=decl_insert,
             instances=instances,
@@ -167,6 +209,7 @@ class _Builder:
             files=self.files,
             definitions={d.name for d in self.compilation.getDefinitions()},
             generated=self._generated(top.body),
+            path=self.path,
         )
 
     def _count_instances(self, top) -> Counter:
@@ -196,7 +239,8 @@ class _Builder:
         for member in scope:
             if member.kind in (ast.SymbolKind.Instance, ast.SymbolKind.InstanceArray):
                 if inside:
-                    found.append(f"{member.name} at {self._place(member.location)}")
+                    name = self._qualified(member.name)
+                    found.append(f"{name} at {self._place(member.location)}")
             elif member.kind == ast.SymbolKind.GenerateBlock:
                 if not member.isUninstantiated:
                     found += self._generated(member, inside=True)
@@ -210,7 +254,7 @@ class _Builder:
         kinds = [type(c).__name__ for c in s.connections]
         name = s.parent.type.range
         return Instance(
-            name=member.name,
+            name=self._qualified(member.name),
             module=member.definition.name,
             file=self._file(s.closeParen.location),
             close_paren=s.closeParen.location.offset,
@@ -290,7 +334,8 @@ class _Builder:
         return Declaration(type_, dimensions or "", Span(file, start.offset, end.offset))
 
     def _connection(self, member, pc, nets: dict[str, Net]) -> None:
-        port = f"{member.name}.{pc.port.name}"
+        instance = self._qualified(member.name)
+        port = f"{instance}.{pc.port.name}"
         if pc.port.kind == ast.SymbolKind.InterfacePort:
             raise AbutError(f"{port}: interfaces are not supported yet")
         expr = pc.expression
@@ -299,45 +344,56 @@ class _Builder:
 
         # Output ports are modeled as an assignment to the connected expression.
         target = expr.left if expr.kind == ast.ExpressionKind.Assignment else expr
+        width = pc.port.type.bitWidth
+        # An output that is wider or narrower than its net is converted on the way.
+        simple = target is expr or target.type.bitWidth == width
 
         def check(e) -> None:
             if not self._is_net(e) and e.symbol.kind not in _CONSTANTS:
-                raise AbutError(f"{port}: `{_text(e)}` is not declared in the top module")
+                raise AbutError(f"{port}: `{_text(e)}` is not declared in {self._module_text}")
 
         target.visit(lookup_table=dict.fromkeys(_REFERENCES, check))
 
-        for name, part in self._parts(target):
+        for name, part, low in self._parts(target):
             self._connected.add(_key(name))
             expr_span, template = self._connection_edit(member.syntax, pc.port.name, name)
             nets[name.symbol.name].connections.append(
                 Connection(
-                    instance=member.name,
+                    instance=instance,
                     port=pc.port.name,
                     direction=_DIRECTIONS[pc.port.direction],
-                    width=pc.port.type.bitWidth,
+                    width=width,
                     part=part,
                     expr=expr_span,
                     template=template,
+                    port_low=low if simple else None,
                 )
             )
 
     def _is_net(self, expr) -> bool:
         return self._symbols.get(expr.symbol.name) is expr.symbol
 
-    def _parts(self, expr) -> Iterator[tuple[ast.ValueExpressionBase, Part]]:
+    def _parts(
+        self, expr, low: int | None = 0
+    ) -> Iterator[tuple[ast.ValueExpressionBase, Part, int | None]]:
         """The nets, or parts of nets, that an expression joins together.
 
-        Anything that computes a value is logic, which `_other_uses` records.
+        Each comes with its lowest bit in the expression, or None if it is there more than
+        once or not in full. Anything that computes a value is logic, which `_other_uses`
+        records.
         """
         if expr.kind == ast.ExpressionKind.Conversion:
-            yield from self._parts(expr.operand)
+            whole = expr.operand.type.bitWidth <= expr.type.bitWidth
+            yield from self._parts(expr.operand, low if whole else None)
         elif expr.kind == ast.ExpressionKind.Concatenation:
+            at = sum(operand.type.bitWidth for operand in expr.operands)
             for operand in expr.operands:
-                yield from self._parts(operand)
+                at -= operand.type.bitWidth
+                yield from self._parts(operand, None if low is None else low + at)
         elif expr.kind == ast.ExpressionKind.Replication:
-            yield from self._parts(expr.concat)
+            yield from self._parts(expr.concat, None)
         elif found := self._part(expr):
-            yield found
+            yield *found, low
 
     def _part(self, expr) -> tuple[ast.ValueExpressionBase, Part] | None:
         """The net and bits that a name with constant selects refers to."""
@@ -395,7 +451,7 @@ class _Builder:
             return span(close, close), f", .{port}({{}})"
         return span(target.sourceRange.start, target.sourceRange.end), "{}"
 
-    def _other_uses(self, top, nets: dict[str, Net]) -> None:
+    def _other_uses(self, nets: dict[str, Net]) -> None:
         """Record every use of a net that is not one of its `connections`."""
         driven: set[tuple] = set()
         parts: dict[tuple, Part] = {}  # for names inside a select with constant bounds
@@ -420,7 +476,8 @@ class _Builder:
             if use not in uses:  # a generate loop repeats the same text
                 uses.append(use)
 
-        top.visit(lookup_table={
+        # From the top, because a hierarchical name can use a net from anywhere.
+        self.root.visit(lookup_table={
             ast.ExpressionKind.Assignment: on_assignment,
             **dict.fromkeys(_SELECTS, on_select),
             **dict.fromkeys(_REFERENCES, on_reference),

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .errors import AbutError
 from .model import Design, ModuleDef, Span
-from .planner import Layout, Plan, feedthrough_ports
+from .planner import Layout, Plan, feedthrough_ports, logic
 
 
 @dataclass(frozen=True)
@@ -26,6 +26,9 @@ class Edit:
 def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
     """Return the new text of every design file, keyed by its original path."""
     sources = {f: f.read_bytes() for f in design.files}
+    scopes = list(design.scopes())
+    modules = {name: m for scope in scopes for name, m in scope.modules.items()}
+    instances = {name: i for scope in scopes for name, i in scope.instances.items()}
     edits: dict[Path, list[Edit]] = defaultdict(list)
 
     # 1. Add the feedthroughs to each module, or to a copy of it.
@@ -33,7 +36,7 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
     for layout in plan.layouts:
         if not (layout.is_copy or layout.feedthroughs):
             continue
-        module = design.modules[layout.module]
+        module = modules[layout.module]
         editable = module.can_copy or not layout.is_copy
         file = _editable(module.file if editable else None, f"module `{module.name}`")
         module_edits = _feedthrough_edits(module, layout, plan, sources[file])
@@ -48,22 +51,23 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
         else:
             edits[file] += module_edits
     for name, texts in copies.items():
-        module = design.modules[name]
+        module = modules[name]
         file = _editable(module.file, f"module `{name}`")
         at = _after_line_comment(sources[file], module.end)
         edits[file].append(Edit(at, at, "".join(texts)))
 
-    # 2. Declare the new nets in the top module.
-    if plan.new_nets:
-        file = _editable(design.top_file, f"the first instance in `{design.top}`")
-        edits[file] += _declaration_edits(design, plan, file, sources[file])
+    # 2. Declare the new nets in the top module and its wrappers.
+    for scope in scopes:
+        if any(n.scope == scope.path for n in plan.new_nets):
+            file = _editable(scope.top_file, f"the first instance in `{scope.top}`")
+            edits[file] += _declaration_edits(scope, plan, file, sources[file])
 
     # 3. Point each instance at its module, and connect its feedthrough ports.
     used = {(ft.instance, ft.name): ft for ft in plan.feedthroughs}
     renamed: dict[Span, str] = {}
     for layout in plan.layouts:
         for name in layout.instances:
-            inst = design.instances[name]
+            inst = instances[name]
             if layout.is_copy:
                 file = _editable(inst.module_name.file, f"the module name of instance {name}")
                 if inst.module_name not in renamed:
@@ -94,10 +98,10 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
             edits[file].append(Edit(inst.close_paren, inst.close_paren, sep + ", ".join(conns)))
 
     # 4. Move each sink beyond a feedthrough onto the feedthrough's output. For an output
-    # port of the top module, move the driver instead.
+    # port of the module, move the driver instead.
     for rc in plan.reconnects:
         conn = rc.connection
-        if rc.new_net not in plan.new_nets:
+        if not rc.moves:
             continue  # it is already connected to this net
         file = _editable(conn.expr.file, f"the connection to {conn.instance}.{conn.port}")
         edits[file].append(Edit(conn.expr.start, conn.expr.end, conn.template.format(rc.new_net)))
@@ -108,8 +112,10 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
 def _declaration_edits(design: Design, plan: Plan, file: Path, text: bytes) -> list[Edit]:
     """Declare the new nets, each with the type of the net it continues."""
     places: dict[int, list[str]] = defaultdict(list)
-    for name, original in plan.new_nets.items():
-        declaration = design.nets[original].declaration
+    for net in plan.new_nets:
+        if net.scope != design.path:
+            continue
+        original, declaration = net.original, net.declaration
         if declaration.type is None:
             raise AbutError(
                 f"net `{original}` needs another net of the same type, but its declaration cannot "
@@ -119,10 +125,10 @@ def _declaration_edits(design: Design, plan: Plan, file: Path, text: bytes) -> l
         # Normally before the first instance, but not before what the type may depend on.
         after = declaration.span.file == file and declaration.span.start > design.decl_insert
         at = _after_line_comment(text, declaration.span.end) if after else design.decl_insert
-        places[at].append(f"{declaration.type} {name}{declaration.dimensions};")
+        places[at].append(f"{declaration.type} {net.name}{declaration.dimensions};")
         for ft in plan.feedthroughs:
-            inst = design.instances[ft.instance]
-            if after and ft.source == original and inst.file == file and (
+            inst = design.instances.get(ft.instance)
+            if inst and after and ft.local == original and inst.file == file and (
                 inst.close_paren < declaration.span.start
             ):
                 raise AbutError(
@@ -155,12 +161,14 @@ def _feedthrough_edits(module: ModuleDef, layout: Layout, plan: Plan, text: byte
         in_port, out_port = feedthrough_ports(name)
         own_port = layout.own_ports[name]
         if own_port is None:
-            decls.append(f"{indent}input  {_logic(width)}{in_port}")
+            decls.append(f"{indent}input  {logic(width)}{in_port}")
         else:
             in_port = own_port
-        decls.append(f"{indent}output {_logic(width)}{out_port}")
+        decls.append(f"{indent}output {logic(width)}{out_port}")
         nets = sorted({ft.net for ft in plan.feedthroughs
                        if ft.name == name and ft.instance in layout.instances})
+        if name in layout.inside:
+            continue  # the blocks in this wrapper carry it
         registers = layout.registers[name]
         if not registers:
             body += (
@@ -171,7 +179,7 @@ def _feedthrough_edits(module: ModuleDef, layout: Layout, plan: Plan, text: byte
         body += f"\n{indent}// abut: registered feedthrough for {', '.join(nets)}\n"
         stages = [in_port, *(f"ft_{name}_r{i}" for i in range(1, registers)), out_port]
         for stage in stages[1:-1]:
-            body += f"{indent}{_logic(width)}{stage};\n"
+            body += f"{indent}{logic(width)}{stage};\n"
         body += f"{indent}always_ff @(posedge {layout.clock}) begin\n"
         for a, b in itertools.pairwise(stages):
             body += f"{indent}    {b} <= {a};\n"
@@ -225,10 +233,6 @@ def _editable(file: Path | None, what: str) -> Path:
             "file; this is not supported yet"
         )
     return file
-
-
-def _logic(width: int) -> str:
-    return "logic " if width == 1 else f"logic [{width - 1}:0] "
 
 
 def _indent_at(text: bytes, offset: int) -> str:

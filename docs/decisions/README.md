@@ -6,7 +6,7 @@ per decision, so that the reasoning behind them is not lost.
 ## Adding a decision
 
 1. Copy [`template.md`](template.md) to `NNNN-short-title.md`, using the next
-   free number (for example `0010-pin-placement.md`).
+   free number (for example `0011-pin-placement.md`).
 2. Fill it in and set its status to `Proposed`.
 3. When it is agreed, set the status to `Accepted`.
 
@@ -27,3 +27,4 @@ the rest still holds.
 | [0007](0007-parts-of-nets.md) | Slices, struct fields and other parts of nets | Accepted |
 | [0008](0008-top-level-ports.md) | Nets that touch the top module's ports | Accepted |
 | [0009](0009-read-and-pass-on.md) | Blocks that read a net and pass it on | Accepted |
+| [0010](0010-nested-blocks.md) | Blocks inside other blocks | Accepted, step 3 not built yet |
