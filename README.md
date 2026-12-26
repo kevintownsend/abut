@@ -34,9 +34,10 @@ cd examples/grid2x2
 ../../.venv/bin/abut route -r routes.toml -o out rtl/*.sv   # writes the edited RTL to out/
 ```
 
-Run the tests with `.venv/bin/pytest`. If [Verilator](https://verilator.org) 5
-and a C++ compiler are installed, they also lint the routed RTL and check that it
-simulates like the original; without Verilator those tests are skipped.
+Run the linter with `.venv/bin/ruff check` and the tests with `.venv/bin/pytest`.
+If [Verilator](https://verilator.org) 5 and a C++ compiler are installed, the tests also
+lint the routed RTL and check that it simulates like the original; without Verilator
+those tests are skipped.
 
 Feedthroughs are plain wires, so the design behaves as before. For nets that take longer
 than a clock cycle, they can have registers instead; see

@@ -58,7 +58,8 @@ class RouteSpec:
     top: str
     routes: list[Route]
     modules: list[ModuleChoice] = field(default_factory=list)
-    aligned: list[list[str]] = field(default_factory=list)  # nets or parts that must have equal latency
+    # Nets or parts that must have equal latency.
+    aligned: list[list[str]] = field(default_factory=list)
 
 
 def load_routes(path: Path) -> RouteSpec:
@@ -82,7 +83,8 @@ def parse_routes(data: dict, source: str = "routes") -> RouteSpec:
         return isinstance(value, list) and value != [] and all(isinstance(v, str) for v in value)
 
     def is_identifier(value) -> bool:
-        return isinstance(value, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", value) is not None
+        return (isinstance(value, str)
+                and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", value) is not None)
 
     def is_count(value) -> bool:
         return isinstance(value, int) and not isinstance(value, bool) and value >= 0

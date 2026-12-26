@@ -23,13 +23,13 @@ class Part:
     def end(self) -> int:
         return self.low + self.width
 
-    def covers(self, other: "Part") -> bool:
+    def covers(self, other: Part) -> bool:
         return self.low <= other.low and other.end <= self.end
 
-    def overlaps(self, other: "Part") -> bool:
+    def overlaps(self, other: Part) -> bool:
         return self.low < other.end and other.low < self.end
 
-    def common(self, other: "Part") -> "Part":
+    def common(self, other: Part) -> Part:
         low = max(self.low, other.low)
         return Part(low, min(self.end, other.end) - low)
 
@@ -46,8 +46,8 @@ class NetType:
     packed: bool = True
     problem: str | None = None  # why a feedthrough's plain `logic` ports cannot carry it
     bounds: tuple[int, int] | None = None  # [left:right] of an array or a vector
-    element: "NetType | None" = None
-    fields: tuple[tuple[str, int, "NetType"], ...] = ()  # name, lowest bit, type
+    element: NetType | None = None
+    fields: tuple[tuple[str, int, NetType], ...] = ()  # name, lowest bit, type
 
     def locate(self, steps: list[Step]) -> Part | None:
         """The bits that a select refers to, or None if there is no such part."""
@@ -68,13 +68,10 @@ class NetType:
             low, high = sorted((type_._position(first), type_._position(last)))
             size = type_.element.width
             part = Part(part.low + low * size, (high - low + 1) * size)
-            if isinstance(step, tuple):
-                type_ = type_._slice(low, high)
-            else:
-                type_ = type_.element
+            type_ = type_._slice(low, high) if isinstance(step, tuple) else type_.element
         return part
 
-    def describe(self, part: Part) -> tuple[str, "NetType"] | None:
+    def describe(self, part: Part) -> tuple[str, NetType] | None:
         """The select for some bits and their type, or None if no single select has them.
 
         The select for all bits is empty.
@@ -107,7 +104,7 @@ class NetType:
         left, right = self.bounds
         return right + position if left >= right else right - position
 
-    def _slice(self, low: int, high: int) -> "NetType":
+    def _slice(self, low: int, high: int) -> NetType:
         return NetType(
             width=(high - low + 1) * self.element.width,
             packed=self.packed,

@@ -3,7 +3,6 @@
 import pytest
 
 from abut.cli import main
-
 from conftest import EMPTY, EXAMPLES, SINK, SOURCE
 
 GRID = EXAMPLES / "grid2x2"
@@ -21,7 +20,7 @@ def test_grid2x2(capsys):
         ["net", "bits", "from", "to"],
         ["a_to_b", "1", "u_a", "u_b"],
         ["a_to_d", "8", "u_a", "u_d"],
-        "2 net(s) between blocks, 2 connection(s)".split(),
+        ["2", "net(s)", "between", "blocks,", "2", "connection(s)"],
     ]
 
 

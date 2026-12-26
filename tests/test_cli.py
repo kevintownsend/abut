@@ -3,7 +3,6 @@
 import pytest
 
 from abut.cli import main
-
 from conftest import EMPTY, EXAMPLES, SINK, SOURCE
 
 EXAMPLE = EXAMPLES / "grid2x2"

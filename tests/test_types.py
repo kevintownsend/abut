@@ -5,7 +5,6 @@ from pyslang import ast, syntax
 
 from abut.cli import main
 from abut.errors import AbutError
-
 from conftest import EMPTY, route_to, routes
 
 PACKAGE = """

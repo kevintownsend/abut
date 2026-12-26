@@ -38,7 +38,8 @@ endmodule
 
 
 def run(*args) -> str:
-    result = subprocess.run([str(a) for a in args], capture_output=True, text=True, timeout=120)
+    result = subprocess.run([str(a) for a in args],
+                            capture_output=True, text=True, timeout=120, check=False)
     assert result.returncode == 0, f"{args[0]} failed:\n{result.stdout}{result.stderr}"
     return result.stdout
 
@@ -108,9 +109,12 @@ def test_tile_row(tmp_path):
     groups = [{"name": "tile", "instances": ["u_t0", "u_t1"]},
               {"name": "tile_right", "instances": ["u_t2", "u_t3"]}]
     # Each net uses a different feedthrough in every tile it crosses.
+    def turn(r, i):
+        return f"f{(int(r['feedthrough'][-1]) + int(i[-1])) % 3}"
+
     turning = [{"net": r["net"],
-                "via": [{"instance": i, "feedthrough": f"f{(int(r['feedthrough'][-1]) + int(i[-1])) % 3}"}
-                        for i in r["via"]]} for r in reuse["route"]]
+                "via": [{"instance": i, "feedthrough": turn(r, i)} for i in r["via"]]}
+               for r in reuse["route"]]
     variants = {
         "reuse": reuse,
         "turning": routes(*turning, modules=({"name": "tile", "layout": "shared"},)),
@@ -129,7 +133,7 @@ def test_tile_row(tmp_path):
                 for name, files in designs.items()}
         results = {name: future.result() for name, future in runs.items()}
     # Each output has its own values, so swapped connections would show.
-    columns = list(zip(*(line.split()[1:] for line in results["before"])))
+    columns = list(zip(*(line.split()[1:] for line in results["before"]), strict=True))
     assert len(set(columns)) == 4 and all(len(set(c)) > 1 for c in columns)
     for name in variants:
         assert results[name] == results["before"], name
@@ -373,7 +377,8 @@ def test_chain_of_feedthroughs(write_sv, tmp_path):
     endmodule
     """
     empty2 = EMPTY.replace("module empty", "module empty2")
-    sources = write_sv(top=dedent(top), counter=COUNTER, register=REGISTER, empty=EMPTY, empty2=empty2)
+    sources = write_sv(top=dedent(top), counter=COUNTER, register=REGISTER,
+                       empty=EMPTY, empty2=empty2)
     spec = routes({"net": "n", "via": ["u_f1", "u_f2"]})
     assert_same_behavior(sources, spec, {"q": 8}, ["u_f1", "u_f2"], tmp_path)
 

@@ -57,7 +57,7 @@ def run_tcl(script: str, **env: str) -> list[list[str]]:
     # ORFS sources these files from inside a procedure, so do the same.
     source = f"proc run {{}} {{ source {{{ORFS / script}}} }}\nrun"
     result = subprocess.run(["tclsh"], input=f"{STUBS}\n{source}\n",
-                            env=env, capture_output=True, text=True)
+                            env=env, capture_output=True, text=True, check=False)
     assert not result.stderr, result.stderr
     return [line.split() for line in result.stdout.splitlines()]
 
@@ -207,7 +207,8 @@ all: $(TECH_LEF)
 \t@echo "LEF $$TECH_LEF"
 \t@echo "DONT_USE $$DONT_USE_CELLS"
 """)
-    result = subprocess.run(["make", "-s", "-f", makefile], capture_output=True, text=True)
+    result = subprocess.run(["make", "-s", "-f", makefile],
+                            capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
     out = dict(line.split(" ", 1) for line in result.stdout.splitlines())
     assert "OR3x1_ASAP7*" in out["DONT_USE"].split()
