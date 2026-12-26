@@ -61,5 +61,6 @@ def _pairs(design: Design) -> Iterator[tuple[Signal, Connection, Connection]]:
                 if sink.instance == driver.instance or not sink.part.overlaps(driver.part):
                     continue
                 # Bits that no single select has are listed as the sink reads them.
-                yield (signal_of(net, driver.part.common(sink.part)) or signal_of(net, sink.part),
-                       driver, sink)
+                signal = signal_of(net, driver.part.common(sink.part)) or signal_of(net, sink.part)
+                assert signal is not None  # what a sink reads is written as a single select
+                yield signal, driver, sink

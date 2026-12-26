@@ -54,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
 def _run(args: argparse.Namespace) -> int:
     spec = load_routes(args.routes) if args.routes else None
     design = load_design(
-        args.sources, args.top or spec.top,
+        args.sources, args.top or (spec.top if spec else ""),
         include_dirs=args.include_dir, defines=args.define,
     )
 
@@ -62,6 +62,7 @@ def _run(args: argparse.Namespace) -> int:
     if args.command == "nets":
         _list_nets(design, plan)
         return 0
+    assert spec is not None and plan is not None  # `plan` and `route` require --routes
     _report(plan, [c.name for c in spec.modules if c.layout or c.groups])
     if args.command == "route":
         for path in write_outputs(rewrite(design, plan), args.out):
@@ -71,7 +72,7 @@ def _run(args: argparse.Namespace) -> int:
 
 def _list_nets(design: Design, plan: Plan | None) -> None:
     connections = block_connections(design, plan)
-    rows = [("net", "bits", "from", "to", "via")]
+    rows: list[tuple[str, ...]] = [("net", "bits", "from", "to", "via")]
     rows += [(c.net, str(c.width), c.driver, c.sink, ", ".join(c.via) or "-") for c in connections]
     if plan is None:
         rows = [row[:-1] for row in rows]
