@@ -223,7 +223,7 @@ def test_block_can_read_other_bits_than_it_passes_on(design, tmp_path):
     sources = design(body, **ports)
     route_to(sources, routes({"net": "bus[7:0]", "via": ["u_m"]}), tmp_path / "ok")
     error(sources, routes({"net": "bus", "via": ["u_m"], "to": ["u_a"]}), tmp_path,
-          "pass through u_m, which also reads it")
+          "passes through u_m, which also reads it")
 
 
 @pytest.mark.parametrize(("entries", "message"), [

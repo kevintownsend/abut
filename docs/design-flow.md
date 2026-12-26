@@ -45,8 +45,8 @@ What `abut` and abutment need from the top module:
 - **No logic that uses nets between blocks,** also not in a connection such as
   `.i(a & b)`. With abutted blocks there is no place for it, so move it into a block.
   `abut` accepts such logic, but leaves it on the original net.
-- **A block that uses a signal cannot also pass it on.** If B reads a net and C needs
-  it from B, give B an output for it in the RTL.
+- **A whole port for a signal that a block uses and passes on.** If B reads `bus[7:0]` and C
+  needs it from B, one port of B must connect to exactly `bus[7:0]`.
 
 See [Current limits](architecture.md#current-limits) for the full list.
 
@@ -193,6 +193,16 @@ with the RTL.
   to = ["stat_o"]
   ```
 
+- **Blocks on the way can use the net too,** such as an enable for a row of blocks. Each one
+  gets an output that continues its own port, and reads the net where the route arrives.
+  The last block of the row is a sink, so it does not belong in `via`:
+
+  ```toml
+  [[route]]
+  net = "en"
+  via = ["u_t0", "u_t1"]    # u_t0, u_t1 and u_t2 all read it
+  ```
+
 - **Neighbors need no route.** Nets that are not in the file are left as they are.
 
 ### Repeated blocks
@@ -241,6 +251,8 @@ delay the signal by a cycle. Before using registers:
 - **Do not register the two directions of a handshake** such as valid and ready. The
   sender would see that the receiver is full too late, and data would be lost. That needs
   a FIFO or credits in the RTL.
+- **Blocks along a route see the signal in different cycles.** One that uses it and passes it
+  on reads it before its own register, and the next block a cycle later.
 - **Do not register clocks, resets or signals that cross clock domains.** `abut` does not
   recognize them.
 - **Hold control signals inactive during reset** for longer than the added cycles, with

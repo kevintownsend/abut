@@ -58,7 +58,7 @@ def simulate(sources: list[Path], outputs: dict[str, int], work: Path,
     inputs = inputs or {}
     decls = "\n".join(f"    logic [{w - 1}:0] {name};" for name, w in outputs.items())
     decls += "".join(f"\n    logic [{w - 1}:0] {name} = 0;" for name, w in inputs.items())
-    steps = " ".join(f"{name} = {name} + {w}'d{37 + 2 * i};"
+    steps = " ".join(f"{name} = {name} + {w}'({37 + 2 * i});"
                      for i, (name, w) in enumerate(inputs.items()))
     tb = work / "tb.sv"
     tb.write_text(f"""
@@ -471,3 +471,43 @@ def test_registers_at_top_level_ports(write_sv, tmp_path):
         first, second = ([line.split()[i] for line in lines] for lines in (before, after))
         assert len(set(first)) > 1
         assert second[delay[name]:] == first[:CYCLES - delay[name]], name
+
+
+BROADCAST_TOP = """
+module top (
+    input  logic       clk,
+    input  logic       en_i,
+    input  logic [7:0] cfg_i,
+    output logic [7:0] q0,
+    output logic [7:0] q1,
+    output logic [7:0] q2
+);
+    tile u_t0 (.clk(clk), .en(en_i), .cfg(cfg_i), .q(q0));
+    tile u_t1 (.clk(clk), .en(en_i), .cfg(cfg_i), .q(q1));
+    tile u_t2 (.clk(clk), .en(en_i), .cfg(cfg_i), .q(q2));
+endmodule
+"""
+BROADCAST_TILE = """
+module tile (input logic clk, input logic en, input logic [7:0] cfg, output logic [7:0] q);
+    always_ff @(posedge clk) if (en) q <= cfg;
+endmodule
+"""
+
+
+@pytest.mark.parametrize("registers", [0, 1])
+def test_passing_on_a_net_that_is_read(write_sv, tmp_path, registers):
+    """A row of tiles that all read the same nets; each register delays the tiles beyond it."""
+    sources = write_sv(top=BROADCAST_TOP, tile=BROADCAST_TILE)
+    spec = routes(*({"net": net, "via": ["u_t0", "u_t1"], "registers": registers}
+                    for net in ("en_i", "cfg_i")),
+                  modules=({"name": "tile", "layout": "shared", "clock": "clk"},),
+                  aligned=(["en_i", "cfg_i"],))
+    _, routed, _ = route_to(sources, spec, tmp_path / "routed")
+    lint(routed, "-Wno-PINCONNECTEMPTY")
+    before, after = simulate_both(sources, routed, {"q0": 8, "q1": 8, "q2": 8}, tmp_path,
+                                  {"en_i": 1, "cfg_i": 8})
+    for tile in range(3):
+        first, second = ([line.split()[tile + 1] for line in x] for x in (before, after))
+        delay = tile * registers
+        assert len(set(first)) > 50
+        assert second[delay:] == first[:CYCLES - delay], tile

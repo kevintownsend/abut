@@ -36,6 +36,10 @@ For net `a_to_d` from `u_a` to `u_d` through `u_b` (module `b`):
 The routes of a net with several sinks form a tree, so a block that several of
 them pass through gets one feedthrough, not one per sink.
 
+If `u_b` also reads the net, at its port `p`, the feedthrough continues that port: `b` gets
+only `ft_a_to_d_out` and `assign ft_a_to_d_out = p;`. Its connection to `p` is where the
+route arrives ([decision 0009](decisions/0009-read-and-pass-on.md)).
+
 A route can give its feedthroughs another name than the net's, with
 `feedthrough = "east0"`. The ports are then `ft_east0_in` and `ft_east0_out`. The name
 applies to every block in `via`, except those that give their own:
@@ -148,6 +152,8 @@ layout = "shared"    # one module for all instances
 - Different nets can use the same named feedthrough in different instances, so that
   the module needs fewer. Only do this if the nets cross the block between the same
   sides; `abut` cannot check that.
+- A feedthrough that continues a port of the module does so in every instance. If only some
+  instances read the net, give it another name in the others.
 - Copies follow the original module in the same file. Verilator's `-Wall` reports
   them (`DECLFILENAME`), and the open outputs (`PINCONNECTEMPTY`).
 - `abut plan` reports the layouts of each module and what each instance leaves unused.
@@ -190,4 +196,5 @@ Each of these stops with an error that names the limit, not wrong output.
   other reads stay on the original net, and `abut` reports them.
 - All registers on a net must be on the same clock. `abut` cannot check that the net's
   driver and sinks use it too.
-- A block cannot both read a net and pass it on.
+- A block that reads a net and passes it on must have a port that connects to exactly the
+  net, or the part of it, that is routed.
