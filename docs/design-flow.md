@@ -158,6 +158,39 @@ do the work of six.
 
 Tiles that share a layout need a gap between them.
 
+### Registered feedthroughs
+
+Some nets are too long to reach their sink in one clock cycle, however well they are
+routed. If the design can accept the signal later, put a register in the feedthrough:
+
+```toml
+[[module]]
+name = "b"
+clock = "clk"
+
+[[route]]
+net = "a_to_d"
+via = ["u_b"]
+registers = 1
+```
+
+This is not the same as a buffer, which place and route adds by itself and which does not
+delay the signal by a cycle. Before using registers:
+
+- **Make sure the design allows the extra cycles.** `abut` reports them, but cannot tell
+  whether the design still works.
+- **Delay related signals together.** List them under `[[aligned]]`, such as data and its
+  valid signal, and `abut` stops if they would arrive in different cycles.
+- **Do not register the two directions of a handshake** such as valid and ready. The
+  sender would see that the receiver is full too late, and data would be lost. That needs
+  a FIFO or credits in the RTL.
+- **Do not register clocks, resets or signals that cross clock domains.** `abut` does not
+  recognize them.
+- **Hold control signals inactive during reset** for longer than the added cycles, with
+  the clock running. The registers have no reset of their own.
+- **Simulate the output of `abut`,** not only the original RTL, because it now behaves
+  differently.
+
 ## 5. Run abut
 
 `abut plan` shows the result without writing anything:
@@ -187,7 +220,8 @@ the top module sends the bus through them. Your formatting and comments are kept
   them.
 - **Always run `abut` on the original RTL,** not on its own output.
 - **Check that nothing changed.** The top module should behave exactly as before, so
-  your existing top-level simulation should pass, or use an equivalence checker.
+  your existing top-level simulation should pass, or use an equivalence checker. If any
+  feedthrough has registers, see [below](#registered-feedthroughs) instead.
 
 ## 6. Assign pins
 
@@ -221,10 +255,10 @@ enters and its output on the edge where it leaves:
 Place and route each block, then place the results next to each other in the top level.
 Things to look at:
 
-- **Timing through feedthroughs.** `abut` adds only wires, never registers. In block B
-  the feedthrough is a path from input to output, so it needs a constraint, and the
-  whole path from A to D has to fit in the clock period. If it does not, find a shorter
-  path or add a register to the original RTL.
+- **Timing through feedthroughs.** In block B the feedthrough is a path from input to
+  output, so it needs a constraint, and the whole path from A to D has to fit in the clock
+  period. If it does not, find a shorter path or
+  [register the feedthrough](#registered-feedthroughs).
 - **Leftover wires.** With no gap, the top level should have no routing for nets between
   blocks. If it has, a pin is out of place or a net is missing from the routes file.
 - **Connections in the final layout.** Check that pins which touch are drawn as metal,
@@ -243,7 +277,7 @@ Go back to the earliest step that fixes it:
 | Problem | Try |
 | --- | --- |
 | An edge has too few pins, or a block is too crowded | Another path for some nets (step 4) |
-| A path is too slow | A shorter path (step 4), or a register in the RTL (step 1) |
+| A path is too slow | A shorter path, or [registers](#registered-feedthroughs) if the design allows the delay (step 4) |
 | Many nets cross the same block | Another arrangement (step 2) |
 | Tiles have many unused feedthroughs | Shared feedthrough names, or groups (step 4) |
 | A net has nowhere to go | Another arrangement (step 2), or another split (step 1) |

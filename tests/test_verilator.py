@@ -135,6 +135,93 @@ def test_tile_row(tmp_path):
         assert results[name] == results["before"], name
 
 
+DELAY = """
+module delay #(parameter int W = 8, parameter int N = 1) (
+    input  logic         clk,
+    input  logic [W-1:0] i,
+    output logic [W-1:0] o
+);
+    logic [W-1:0] r [N];
+    always_ff @(posedge clk) begin
+        r[0] <= i;
+        for (int k = 1; k < N; k++) r[k] <= r[k-1];
+    end
+    assign o = r[N-1];
+endmodule
+"""
+
+
+def compare_registered(before, routed, expected, outputs, tmp_path) -> None:
+    """The routed design must match `expected`, cycle by cycle, and differ from the original."""
+    designs = {"before": before, "routed": routed, "expected": expected}
+    with ThreadPoolExecutor() as pool:
+        runs = {name: pool.submit(simulate, files, outputs, tmp_path / f"sim_{name}")
+                for name, files in designs.items()}
+        results = {name: future.result() for name, future in runs.items()}
+    assert results["routed"] == results["expected"]
+    assert results["routed"] != results["before"]
+
+
+def test_registers_in_a_chain(write_sv, tmp_path):
+    #   u_s -> u_f1 (1 register) -> u_t1
+    #                            -> u_f2 (3 registers) -> u_t2
+    def top(blocks: str, n1: str, n2: str) -> str:
+        return dedent(f"""
+        module top (input logic clk, output logic [7:0] q1, output logic [7:0] q2);
+            logic [7:0] n;
+            counter  #(8) u_s  (.clk(clk), .o(n));
+            {blocks}
+            register #(8) u_t1 (.clk(clk), .i({n1}), .q(q1));
+            register #(8) u_t2 (.clk(clk), .i({n2}), .q(q2));
+        endmodule
+        """)
+
+    # The blocks need a use for their clock, or lint reports it in the original.
+    block = "module {0} (input logic ck, output logic t);\n    assign t = ck;\nendmodule\n"
+    uses = "logic t1, t2; block1 u_f1 (.ck(clk), .t(t1)); block2 u_f2 (.ck(clk), .t(t2));"
+    sources = write_sv(top=top(uses, "n", "n"), counter=COUNTER, register=REGISTER,
+                       block1=block.format("block1"), block2=block.format("block2"))
+    delays = """logic [7:0] n1, n2;
+            delay #(.N(1)) d1 (.clk(clk), .i(n), .o(n1));
+            delay #(.N(4)) d2 (.clk(clk), .i(n), .o(n2));"""
+    reference = tmp_path / "reference.sv"
+    reference.write_text(top(delays, "n1", "n2") + COUNTER + REGISTER + DELAY)
+
+    f1 = {"instance": "u_f1", "registers": 1}
+    spec = routes({"net": "n", "to": ["u_t1"], "via": [f1]},
+                  {"net": "n", "to": ["u_t2"], "via": [f1, {"instance": "u_f2", "registers": 3}]},
+                  modules=({"name": "block1", "clock": "ck"}, {"name": "block2", "clock": "ck"}))
+    plan, routed, _ = route_to(sources, spec, tmp_path / "routed")
+    assert plan.routes[0].latency == {"u_t1": 1, "u_t2": 4}
+    lint(routed, "-Wno-UNUSEDSIGNAL")  # t1 and t2
+    compare_registered(sources, routed, [reference], {"q1": 8, "q2": 8}, tmp_path)
+
+
+def test_registers_in_a_shared_layout(tmp_path):
+    """The tile row, with one cycle for each tile that a net crosses."""
+    sources = sorted((EXAMPLES / "tile_row" / "rtl").glob("*.sv"))
+    spec = tomllib.loads((EXAMPLES / "tile_row" / "routes.toml").read_text())
+    spec["module"][0]["clock"] = "clk"
+    for entry in spec["route"]:
+        entry["registers"] = 1
+    _, routed, _ = route_to(sources, spec, tmp_path / "routed")
+    lint(routed)
+
+    top = next(p for p in sources if p.name == "top.sv")
+    text, delays = top.read_text(), ""
+    for entry in spec["route"]:
+        net = entry["net"]
+        delays += (f"    logic [7:0] {net}_d;\n    delay #(.N({len(entry['via'])})) d_{net} "
+                   f"(.clk(clk), .i({net}), .o({net}_d));\n")
+        # The sink's connection is the last one: drivers are written first.
+        head, tail = text.rsplit(f"({net})", 1)
+        text = f"{head}({net}_d){tail}"
+    reference = tmp_path / "top.sv"
+    reference.write_text(text.replace("    ctrl u_ctrl", delays + "\n    ctrl u_ctrl") + DELAY)
+    expected = [reference, *(p for p in sources if p != top)]
+    compare_registered(sources, routed, expected, {f"out{i}": 8 for i in range(4)}, tmp_path)
+
+
 @pytest.mark.parametrize("via", ["u_b", "u_c"])
 def test_grid2x2(via, tmp_path):
     spec = routes({"net": "a_to_d", "via": [via]})

@@ -43,6 +43,33 @@ via = ["u_t0", { instance = "u_t1", feedthrough = "north0" }]
 feedthrough = "east0"    # in u_t0
 ```
 
+## Registered feedthroughs
+
+A route can put registers in its feedthroughs, for nets that cannot reach their sink in
+one clock cycle ([decision 0006](decisions/0006-registered-feedthroughs.md)):
+
+```toml
+[[module]]
+name = "b"
+clock = "clk"        # the port of b that clocks the registers
+
+[[route]]
+net = "a_to_d"
+via = ["u_b", { instance = "u_c", registers = 2 }]
+registers = 1        # in u_b
+
+[[aligned]]
+nets = ["a_to_d", "a_to_d_valid"]
+```
+
+- **This changes the design's behavior.** The signal arrives a cycle later for each
+  register on its route. `abut plan` and `abut route` report how many cycles each sink
+  is delayed.
+- `[[aligned]]` lists nets that belong together. Wherever an instance reads more than one
+  of them, `abut` stops if they are not delayed by the same number of cycles.
+- The registers use the rising edge and have no reset.
+- Feedthroughs of the same name in a shared layout have the same number of registers.
+
 ## Repeated modules
 
 Adding a feedthrough to a module changes all its instances. If a module has several,
@@ -96,4 +123,6 @@ Each of these stops with an error that names the limit, not wrong output.
   read elsewhere (logic in the top module, instances in generate blocks,
   hierarchical references), its route must list the sinks it goes `to`; the
   other reads stay on the original net, and `abut` reports them.
+- All registers on a net must be on the same clock. `abut` cannot check that the net's
+  driver and sinks use it too.
 - A block cannot both read a net and pass it on.
