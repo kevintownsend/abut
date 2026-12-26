@@ -115,6 +115,18 @@ via = ["u_t5"]
 feedthrough = "east0"
 ```
 
+The name applies to every block in `via`. A net that turns uses physically different
+feedthroughs along its path, so a block can also be given its own name:
+
+```toml
+[[route]]
+net = "z"
+via = [
+    { instance = "u_t1", feedthrough = "east0" },
+    { instance = "u_t2", feedthrough = "north0" },
+]
+```
+
 - The ports are `ft_<feedthrough>_in` and `ft_<feedthrough>_out`. The name defaults to
   the net's, so designs without repeated modules do not change.
 - Reuse means different nets in different instances. An instance can use a feedthrough

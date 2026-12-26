@@ -20,6 +20,11 @@ class Route:
     via: list[str]  # instances to pass through, in order from the driver
     to: list[str] | None = None  # sink instances this route serves; None means all of them
     feedthrough: str | None = None  # names the feedthroughs it uses; None means after the net
+    names: dict[str, str] = field(default_factory=dict)  # instance -> name, where it differs
+
+    def feedthrough_in(self, instance: str) -> str:
+        """The name of the feedthrough this route uses in one of its blocks."""
+        return self.names.get(instance) or self.feedthrough or self.net
 
 
 @dataclass
@@ -83,7 +88,19 @@ def parse_routes(data: dict, source: str = "routes") -> RouteSpec:
         net = entry.get("net")
         if not isinstance(net, str):
             fail("each [[route]] needs a `net`")
-        via = entry.get("via")
+        via, names = entry.get("via"), {}
+        if isinstance(via, list):
+            for block in via:
+                if not isinstance(block, dict):
+                    continue
+                check_keys(block, {"instance", "feedthrough"}, f"`via` of the route for {net}")
+                if not isinstance(block.get("instance"), str):
+                    fail(f"route for {net}: each table in `via` needs an `instance`")
+                if not is_identifier(block.get("feedthrough")):
+                    fail(f"route for {net}: `feedthrough` of {block['instance']} in `via` "
+                         "must be an identifier")
+                names[block["instance"]] = block["feedthrough"]
+            via = [block["instance"] if isinstance(block, dict) else block for block in via]
         if not is_names(via):
             fail(f"route for {net}: `via` must list the instances to pass through")
         if len(set(via)) != len(via):
@@ -94,7 +111,7 @@ def parse_routes(data: dict, source: str = "routes") -> RouteSpec:
         feedthrough = entry.get("feedthrough")
         if feedthrough is not None and not is_identifier(feedthrough):
             fail(f"route for {net}: `feedthrough` must be an identifier")
-        routes.append(Route(net=net, via=via, to=to, feedthrough=feedthrough))
+        routes.append(Route(net=net, via=via, to=to, feedthrough=feedthrough, names=names))
 
     entries = data.get("module", [])
     if not (isinstance(entries, list) and all(isinstance(e, dict) for e in entries)):

@@ -107,8 +107,13 @@ def test_tile_row(tmp_path):
     entries = [{"net": r["net"], "via": r["via"]} for r in reuse["route"]]
     groups = [{"name": "tile", "instances": ["u_t0", "u_t1"]},
               {"name": "tile_right", "instances": ["u_t2", "u_t3"]}]
+    # Each net uses a different feedthrough in every tile it crosses.
+    turning = [{"net": r["net"],
+                "via": [{"instance": i, "feedthrough": f"f{(int(r['feedthrough'][-1]) + int(i[-1])) % 3}"}
+                        for i in r["via"]]} for r in reuse["route"]]
     variants = {
         "reuse": reuse,
+        "turning": routes(*turning, modules=({"name": "tile", "layout": "shared"},)),
         "shared": routes(*entries, modules=({"name": "tile", "layout": "shared"},)),
         "unique": routes(*entries, modules=({"name": "tile", "layout": "unique"},)),
         "groups": routes(*entries, modules=({"name": "tile", "groups": groups},)),

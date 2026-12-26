@@ -33,7 +33,15 @@ The routes of a net with several sinks form a tree, so a block that several of
 them pass through gets one feedthrough, not one per sink.
 
 A route can give its feedthroughs another name than the net's, with
-`feedthrough = "east0"`. The ports are then `ft_east0_in` and `ft_east0_out`.
+`feedthrough = "east0"`. The ports are then `ft_east0_in` and `ft_east0_out`. The name
+applies to every block in `via`, except those that give their own:
+
+```toml
+[[route]]
+net = "x"
+via = ["u_t0", { instance = "u_t1", feedthrough = "north0" }]
+feedthrough = "east0"    # in u_t0
+```
 
 ## Repeated modules
 

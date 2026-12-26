@@ -218,7 +218,8 @@ def _paths(design: Design, net: Net, routes: list[Route]) -> dict[str, list[str]
                 raise AbutError(f"net `{net.name}`: via instance {name} is not in the design")
             if name == driver:
                 raise AbutError(f"net `{net.name}`: via instance {name} is the net's driver")
-            clash = set(feedthrough_ports(route.feedthrough or net.name)) & _ports_of(design, name)
+            ports = feedthrough_ports(route.feedthrough_in(name))
+            clash = set(ports) & _ports_of(design, name)
             if clash:
                 raise AbutError(
                     f"net `{net.name}`: {name} already has port(s) {', '.join(sorted(clash))}; "
@@ -271,8 +272,8 @@ def _route_net(design: Design, net: Net, routes: list[Route], plan: Plan) -> Non
     # What each block's feedthrough is called. Routes that share a block must agree.
     names: dict[str, str] = {}
     for route in routes:
-        name = route.feedthrough or net.name
         for node in route.via:
+            name = route.feedthrough_in(node)
             if names.setdefault(node, name) != name:
                 raise AbutError(
                     f"net `{net.name}`: its routes use both feedthrough `{names[node]}` and "

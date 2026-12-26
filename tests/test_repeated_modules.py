@@ -63,6 +63,21 @@ def test_one_layout_with_unused_feedthroughs(tmp_path):
     assert top.count("_in('0), ") == 12 and top.count("_out()") == 12
 
 
+def test_one_net_with_different_names_along_its_path(tmp_path):
+    # As if cmd3 crossed u_t0 from left to right, turned in u_t1, and went on.
+    cmd3 = {"net": "cmd3", "feedthrough": "east0",
+            "via": ["u_t0", {"instance": "u_t1", "feedthrough": "north0"}, "u_t2"]}
+    res0 = {"net": "res0", "feedthrough": "east0",
+            "via": ["u_t1", {"instance": "u_t2", "feedthrough": "north0"}]}
+    spec = routes(cmd3, res0, modules=(module(layout="shared"),))
+    plan, _, out = route_to(SOURCES, spec, tmp_path)
+    assert_connected(out)
+    assert {(ft.net, ft.instance, ft.name) for ft in plan.feedthroughs} == {
+        ("cmd3", "u_t0", "east0"), ("cmd3", "u_t1", "north0"), ("cmd3", "u_t2", "east0"),
+        ("res0", "u_t1", "east0"), ("res0", "u_t2", "north0")}
+    assert unused(plan) == {"u_t0": ["north0"], "u_t3": ["east0", "north0"]}
+
+
 def test_one_layout_per_instance(tmp_path):
     spec = routes(*ENTRIES, modules=(module(layout="unique"),))
     plan, written, out = route_to(SOURCES, spec, tmp_path)
