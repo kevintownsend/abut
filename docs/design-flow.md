@@ -40,6 +40,8 @@ What `abut` and abutment need from the top module:
   array or a wrapper module.
 - **Named connections to whole nets or constants,** such as `.from_a(a_to_d)`. Slices
   and concatenations are rejected, on every block, not only on nets you route.
+- **Packed types on the nets you route:** vectors or packed structs, not enums (except
+  inside a packed struct) or unpacked types.
 - **No logic that uses nets between blocks.** With abutted blocks there is no place for
   it, so move it into a block. `abut` accepts such logic, but leaves it on the original
   net.

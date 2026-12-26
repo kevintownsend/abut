@@ -222,6 +222,8 @@ def unroutable_reason(net: Net) -> str | None:
         return "has inout connections (not supported yet)"
     if net.is_top_port:
         return "connects to a top-level port (not supported yet)"
+    if net.type_problem:
+        return net.type_problem
     if net.other_drivers:
         return (
             f"is driven at {', '.join(net.other_drivers)}; only a net driven by one "

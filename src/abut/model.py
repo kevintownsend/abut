@@ -50,6 +50,8 @@ class Net:
     name: str
     width: int
     is_top_port: bool
+    # What is wrong with its type, if a feedthrough's plain `logic` ports cannot carry it.
+    type_problem: str | None = None
     connections: list[Connection] = field(default_factory=list)
     # Where anything but a port of a direct child instance uses the net: logic in
     # the top module, instances in generate blocks, hierarchical references.

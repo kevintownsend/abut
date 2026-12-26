@@ -114,6 +114,8 @@ Each of these stops with an error that names the limit, not wrong output.
   opaque.
 - Port connections must be plain net names (`.p(n)`) or constants; slices and
   concatenations are rejected.
+- A routed net must have a packed type, such as a vector or a packed struct. Enums (except
+  inside a packed struct), unpacked structs and arrays, and `real` are rejected.
 - A module that needs a feedthrough must have an ANSI port list.
 - Instances that get different copies of a module must be declared in separate
   statements, not `tile u_t0 (...), u_t1 (...);`.
