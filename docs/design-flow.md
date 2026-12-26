@@ -1,0 +1,252 @@
+# Designing with abutted blocks
+
+How to take a design from RTL to abutted, or nearly abutted, blocks. For the reasons
+to do this, see [Why abut blocks?](why-abutment.md)
+
+```
+ 1. Split the design into blocks
+ 2. Lay out the blocks             <-----------------+
+ 3. Find the nets that need feedthroughs             |
+ 4. Write their paths in a routes file               |  repeat until
+ 5. Run abut                                         |  it all fits
+ 6. Assign pins                                      |
+ 7. Place and route the blocks, assemble and check --+
+```
+
+`abut` does step 5. The other steps are yours, or your place and route tool's.
+Expect to go around the loop several times. It is meant to be cheap: the original RTL
+does not change, only the floorplan and the routes file do.
+
+The example is [examples/grid2x2](../examples/grid2x2): four blocks, where A sends a
+bus to D and a flag to B.
+
+## 1. Split the design into blocks
+
+Make a top module that only instantiates blocks and connects them:
+
+```systemverilog
+a u_a (.clk(clk), .to_d(a_to_d), .to_b(a_to_b));
+b u_b (.clk(clk), .from_a(a_to_b), .flag_q(flag_q));
+c u_c (.clk(clk), .count(count));
+d u_d (.clk(clk), .from_a(a_to_d), .data_q(data_q));
+```
+
+Choose blocks that keep most connections inside, and that you expect to be able to
+place next to the blocks they talk to most.
+
+What `abut` and abutment need from the top module:
+
+- **The blocks are instantiated directly in it,** not in a generate loop, an instance
+  array or a wrapper module.
+- **Named connections to whole nets or constants,** such as `.from_a(a_to_d)`. Slices
+  and concatenations are rejected, on every block, not only on nets you route.
+- **No logic that uses nets between blocks.** With abutted blocks there is no place for
+  it, so move it into a block. `abut` accepts such logic, but leaves it on the original
+  net.
+- **A block that uses a signal cannot also pass it on.** If B reads a net and C needs
+  it from B, give B an output for it in the RTL.
+
+See [Current limits](architecture.md#current-limits) for the full list.
+
+## 2. Lay out the blocks
+
+Estimate each block's size, for example by synthesizing it alone, and arrange the
+blocks on paper or in your floorplanning tool:
+
+```
+ +-----+-----+
+ | u_a | u_b |
+ +-----+-----+
+ | u_c | u_d |
+ +-----+-----+
+```
+
+- **Place blocks with many connections next to each other.** Every net between
+  neighbors is one that needs no feedthrough.
+- **Place blocks that connect to the chip's inputs and outputs on the outside.** `abut`
+  cannot route a net that is a port of the top module through another block.
+- **Make neighbors' shared edges line up,** and use sizes that are whole numbers of
+  placement rows and routing tracks, so that pins on both sides can be on a track.
+- **Decide on gaps now.** With a gap, facing pins are joined by short wires. Without
+  one they must touch.
+
+## 3. Find the nets that need feedthroughs
+
+Go through the nets between blocks and compare each with the floorplan. If the two
+blocks share an edge, or face each other across a gap, it needs nothing. Touching at a
+corner does not count.
+
+| Net | Bits | From | To | Neighbors? |
+| --- | ---: | --- | --- | --- |
+| `a_to_b` | 1 | `u_a` | `u_b` | Yes |
+| `a_to_d` | 8 | `u_a` | `u_d` | No, only a corner: needs a feedthrough |
+
+`abut` cannot do this step, because it does not know where the blocks are. It also
+cannot warn you about a net you missed. That shows up later, as a net the top level
+has to route.
+
+If many nets need feedthroughs, try another arrangement before going on. Swapping two
+blocks is easier now than after step 7.
+
+## 4. Write the paths in a routes file
+
+For each net on the list, choose which blocks it crosses. Here `a_to_d` can go through
+`u_b` or `u_c`. Consider:
+
+- **Length.** Fewer and shorter crossings are faster.
+- **Room on the edges.** Every bit takes a pin where it enters and another where it
+  leaves. An edge has at most its length divided by the pin spacing, per layer: in this
+  example 17.28 µm at 0.192 µm is 90 pins.
+- **Room in the block.** Feedthroughs use routing that the block may need itself. Prefer
+  blocks that are not crowded.
+
+Write the choice down, with the floorplan it is based on:
+
+```toml
+# Floorplan:
+#
+#   u_a  u_b
+#   u_c  u_d
+#
+# u_a and u_d touch only at a corner. u_c would do as well as u_b.
+top = "top"
+
+[[route]]
+net = "a_to_d"
+via = ["u_b"]
+```
+
+This file is the record of why each feedthrough exists. Keep it in version control
+with the RTL.
+
+- **`via`** lists the blocks to cross, in order from the driver. It does not include
+  the driver or the sinks.
+- **Several sinks** can have different paths, with one route for each and `to` naming
+  the sinks. Routes may share their first blocks, which then get one feedthrough:
+
+  ```toml
+  [[route]]
+  net = "n"
+  via = ["u_x"]
+  to = ["u_p"]
+
+  [[route]]
+  net = "n"
+  via = ["u_x", "u_y"]
+  to = ["u_q"]
+  ```
+
+- **Neighbors need no route.** Nets that are not in the file are left as they are.
+
+### Repeated blocks
+
+A feedthrough changes the block's module, and so every instance of it. If the block is
+a tile that you want to place and route only once, say so:
+
+```toml
+[[module]]
+name = "tile"
+layout = "shared"
+```
+
+All instances then get the feedthroughs that any of them needs. `layout = "unique"`
+gives each instance its own copy, and `groups` allows anything in between. Naming
+feedthroughs lets different nets use the same one in different tiles. See
+[Repeated modules](architecture.md#repeated-modules), and
+[examples/tile_row](../examples/tile_row/routes.toml), where three named feedthroughs
+do the work of six.
+
+Tiles that share a layout need a gap between them.
+
+## 5. Run abut
+
+`abut plan` shows the result without writing anything:
+
+```console
+$ cd examples/grid2x2
+$ abut plan -r routes.toml rtl/*.sv
+a_to_d: u_a -> u_b -> u_d
+  feedthrough in u_b (b): ft_a_to_d_in -> ft_a_to_d_out, 8 bit(s)
+1 feedthrough(s)
+```
+
+Compare each path with the floorplan: every arrow should be between two neighbors. For
+repeated blocks it also lists the feedthroughs that each instance does not use, so you
+can compare ways of sharing layouts before spending time on place and route.
+
+Then write the new RTL:
+
+```console
+$ abut route -r routes.toml -o out rtl/*.sv
+```
+
+Block B now has the ports `ft_a_to_d_in` and `ft_a_to_d_out`, joined by an `assign`, and
+the top module sends the bus through them. Your formatting and comments are kept.
+
+- **Use the files in `out/` from here on,** but do not edit them. The next run replaces
+  them.
+- **Always run `abut` on the original RTL,** not on its own output.
+- **Check that nothing changed.** The top module should behave exactly as before, so
+  your existing top-level simulation should pass, or use an equivalence checker.
+
+## 6. Assign pins
+
+Give both ends of every connection between neighbors the same position along their
+shared edge, on the same layer. A feedthrough's input goes on the edge where the net
+enters and its output on the edge where it leaves:
+
+```
+      u_a               u_b
+  +---------+       +-----------+
+  |    to_d *-------* ft_..._in |
+  |         |       |     |     |
+  +---------+       | ft_..._out|
+                    +-----*-----+
+                          |
+                    +-----*-----+
+                    |   from_a  |
+                    |    u_d    |
+                    +-----------+
+```
+
+- **Keep the bits of a bus in the same order** on both sides.
+- **With no gap, the pins must touch exactly,** and be on a routing track in both blocks.
+- **With a gap,** keep facing pins close to aligned, because there is little room for
+  wires along the gap.
+- **Generate the positions of both blocks from one script,** so that they cannot drift
+  apart. [pins.tcl](../examples/grid2x2/orfs/pins.tcl) does this for the example.
+
+## 7. Place and route, assemble and check
+
+Place and route each block, then place the results next to each other in the top level.
+Things to look at:
+
+- **Timing through feedthroughs.** `abut` adds only wires, never registers. In block B
+  the feedthrough is a path from input to output, so it needs a constraint, and the
+  whole path from A to D has to fit in the clock period. If it does not, find a shorter
+  path or add a register to the original RTL.
+- **Leftover wires.** With no gap, the top level should have no routing for nets between
+  blocks. If it has, a pin is out of place or a net is missing from the routes file.
+- **Connections in the final layout.** Check that pins which touch are drawn as metal,
+  not only as pin markers. In the 2x2 example they were not at first, and neither the
+  router nor the design rule check noticed.
+- **Power** in every block, and at the edges where blocks meet.
+
+[examples/grid2x2/orfs](../examples/grid2x2/orfs/README.md) does all of this with
+OpenROAD-flow-scripts, with no gap between the blocks. See
+[Using abut with OpenROAD-flow-scripts](openroad.md) for running `abut` in that flow.
+
+## When something does not fit
+
+Go back to the earliest step that fixes it:
+
+| Problem | Try |
+| --- | --- |
+| An edge has too few pins, or a block is too crowded | Another path for some nets (step 4) |
+| A path is too slow | A shorter path (step 4), or a register in the RTL (step 1) |
+| Many nets cross the same block | Another arrangement (step 2) |
+| Tiles have many unused feedthroughs | Shared feedthrough names, or groups (step 4) |
+| A net has nowhere to go | Another arrangement (step 2), or another split (step 1) |
+
+After any change to the floorplan, check every route against it again. `abut` cannot
+tell that a route has become wrong.

@@ -13,6 +13,10 @@ net = "a_to_d"
 via = ["u_b"]
 ```
 
+This is for designs whose blocks are placed edge to edge, or nearly so, with no room
+between them for wiring. [Why abut blocks?](docs/why-abutment.md) explains the reasons,
+and [Designing with abutted blocks](docs/design-flow.md) goes through the whole flow.
+
 `abut` does not place blocks or choose paths. Taking them from open source
 placement and pin assignment tools is a possible future addition.
 
