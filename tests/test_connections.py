@@ -21,6 +21,8 @@ def test_grid2x2(capsys):
         ["a_to_b", "1", "u_a", "u_b"],
         ["a_to_d", "8", "u_a", "u_d"],
         ["2", "net(s)", "between", "blocks,", "2", "connection(s)"],
+        ["7", "connection(s)", "to", "the", "top", "module's", "ports", "not", "listed;",
+         "--ports", "lists", "them"],
     ]
 
 
@@ -41,10 +43,12 @@ def test_top_is_needed(capsys):
 
 def test_several_sinks_and_notes(write_sv, capsys, tmp_path):
     top = """
-    module top (output logic m, output logic z);
+    module top (output logic z);
+        wire  m;
         logic n, alone;
         source u_s1 (.o(n));
         source u_s2 (.o(m));
+        source u_s4 (.o(m));
         source u_s3 (.o(alone));
         empty  u_f ();
         sink   u_t1 (.i(n));
@@ -58,9 +62,9 @@ def test_several_sinks_and_notes(write_sv, capsys, tmp_path):
     out = capsys.readouterr().out
     assert [line.split() for line in out.splitlines()][1:4] == [
         ["n", "1", "u_s1", "u_t1"], ["n", "1", "u_s1", "u_t2"], ["m", "1", "u_s2", "u_t3"]]
-    assert "2 net(s) between blocks, 3 connection(s)" in out
+    assert "2 net(s) between blocks, 4 connection(s)" in out
     assert "note: n is also read at" in out
-    assert "note: m cannot take a feedthrough: it connects to a top-level port" in out
+    assert "note: m cannot take a feedthrough: it has 2 instance drivers" in out
 
     # Only the sinks that a route goes to are shown with it.
     routes = tmp_path / "routes.toml"

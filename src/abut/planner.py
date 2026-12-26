@@ -9,7 +9,7 @@ import itertools
 from dataclasses import dataclass, field
 
 from .errors import AbutError
-from .model import Connection, Design, Direction, Net
+from .model import PORT, Connection, Design, Direction, Net
 from .parts import NetType, Part, identifier, parse_part
 from .routes import Group, ModuleChoice, Route, RouteSpec
 
@@ -109,9 +109,16 @@ class Layout:
 
 @dataclass(frozen=True)
 class Reconnect:
-    """A sink's connection that moves from the original net to a feedthrough's output."""
+    """A connection that moves to another net.
+
+    Most are sinks that move from the original net to a feedthrough's output. If a route
+    goes to an output port of the top module, the last feedthrough drives the port, so the
+    driver moves to a new net, and so do the sinks that stay directly connected to it. The
+    port itself has one of these for each part that is routed to it, but does not move.
+    """
 
     connection: Connection
+    part: Part  # the bits of the net that move
     new_net: str
     via: tuple[str, ...]  # the blocks on the way from the driver
     cycles: int  # added by their registers
@@ -138,13 +145,25 @@ class Plan:
     def layout_of(self, instance: str) -> Layout | None:
         return next((x for x in self.layouts if instance in x.instances), None)
 
-    def reconnect_of(self, connection: Connection) -> Reconnect | None:
-        return next((r for r in self.reconnects if r.connection is connection), None)
+    def reconnect_of(self, connection: Connection, part: Part) -> Reconnect | None:
+        return next((r for r in self.reconnects
+                     if r.connection is connection and r.part.covers(part)), None)
 
-    def cycles_to(self, connection: Connection) -> int:
-        """The clock cycles that registers add on the way to a sink's connection."""
-        reconnect = self.reconnect_of(connection)
-        return reconnect.cycles if reconnect else 0
+    def cycles_to(self, connection: Connection, part: Part) -> dict[Part, int]:
+        """The clock cycles that registers add on the way to some bits of a sink's connection.
+
+        Only an output port of the top module can have parts that differ.
+        """
+        found = {r.part.common(part): r.cycles for r in self.reconnects
+                 if r.connection is connection and r.part.overlaps(part)}
+        at = part.low
+        for routed in sorted(found, key=lambda p: p.low):
+            if routed.low > at:
+                found[Part(at, routed.low - at)] = 0
+            at = routed.end
+        if at < part.end:
+            found[Part(at, part.end - at)] = 0
+        return found
 
     def unused(self, layout: Layout) -> dict[str, list[str]]:
         """The feedthroughs each instance of a layout has but does not use."""
@@ -179,12 +198,26 @@ def plan_feedthroughs(design: Design, spec: RouteSpec) -> Plan:
         if reason:
             raise AbutError(f"net `{signals[key]}` cannot be routed: it {reason}")
         _route_signal(design, signals[key], by_signal[key], plan)
+    _check_overlaps_at_ports(list(signals.values()), plan)
     for nets in spec.aligned:
         _check_aligned(design, nets, plan)
     for layout in plan.layouts:
         _check_in_place(design, layout)
     plan.warnings = _skewed_parts(design, plan)
     return plan
+
+
+def _check_overlaps_at_ports(signals: list[Signal], plan: Plan) -> None:
+    """A route to an output port moves the driver, so other routes cannot start at its old net."""
+    at_ports = [s for s in signals for c in s.net.sinks
+                if c.instance == PORT and plan.reconnect_of(c, s.part)]
+    for a in at_ports:
+        for b in signals:
+            if a.net is b.net and a.part != b.part and a.part.overlaps(b.part):
+                raise AbutError(
+                    f"net `{a}` is routed to the top module's port, and `{b}` has some of the "
+                    "same bits; name the same bits in both routes"
+                )
 
 
 def _layouts(design: Design, choices: list[ModuleChoice]) -> list[Layout]:
@@ -257,12 +290,13 @@ def _check_aligned(design: Design, names: list[str], plan: Plan) -> None:
             raise AbutError(f"[[aligned]]: {e}") from e
         for sink in signal.sinks:
             nets = arrivals.setdefault(sink.instance, {})
-            nets.setdefault(name, set()).add(plan.cycles_to(sink))
+            cycles = plan.cycles_to(sink, sink.part.common(signal.part))
+            nets.setdefault(name, set()).update(cycles.values())
     together = [nets for nets in arrivals.values() if len(nets) > 1]
     for name in names:
         if not any(name in nets for nets in together):
             raise AbutError(
-                f"[[aligned]]: no instance reads `{name}` together with another of "
+                f"[[aligned]]: nothing reads `{name}` together with another of "
                 f"{', '.join(names)}, so there is nothing to compare it with"
             )
     for instance, nets in arrivals.items():
@@ -271,8 +305,8 @@ def _check_aligned(design: Design, names: list[str], plan: Plan) -> None:
                 f"`{n}` after {' and '.join(map(str, sorted(c)))}" for n, c in nets.items()
             )
             raise AbutError(
-                f"[[aligned]]: nets reach {instance} with different numbers of added cycles: "
-                f"{found}"
+                f"[[aligned]]: nets reach {_reader(instance)} with different numbers of added "
+                f"cycles: {found}"
             )
 
 
@@ -283,14 +317,20 @@ def _skewed_parts(design: Design, plan: Plan) -> list[str]:
         arrivals: dict[str, dict[str, int]] = {}  # instance -> part -> cycles
         for sink in net.sinks:
             parts = arrivals.setdefault(sink.instance, {})
-            parts[str(signal_of(net, sink.part))] = plan.cycles_to(sink)
+            for part, cycles in plan.cycles_to(sink, sink.part).items():
+                bits = signal_of(net, part) or f"{net.name}, bits {part.low} to {part.end - 1}"
+                parts[str(bits)] = cycles
         for instance, parts in arrivals.items():
             if len(set(parts.values())) > 1:
                 found = ", ".join(f"{part} after {n}" for part, n in parts.items())
                 warnings.append(
-                    f"{instance} reads parts of `{net.name}` in different cycles: {found}"
+                    f"{_reader(instance)} reads parts of `{net.name}` in different cycles: {found}"
                 )
     return warnings
+
+
+def _reader(instance: str) -> str:
+    return "the top module's output" if instance == PORT else instance
 
 
 def _check_in_place(design: Design, layout: Layout) -> None:
@@ -313,8 +353,6 @@ def unroutable_reason(signal: Signal) -> str | None:
     if any(c.direction is Direction.INOUT and c.part.overlaps(signal.part)
            for c in net.connections):
         return "has inout connections (not supported yet)"
-    if net.is_top_port:
-        return "connects to a top-level port (not supported yet)"
     if signal.type.problem:
         return signal.type.problem
     if signal.other_drivers:
@@ -336,6 +374,21 @@ def _paths(design: Design, signal: Signal, routes: list[Route]) -> dict[str, lis
     """The instances each routed sink's signal passes through, driver and sink included."""
     driver = signal.drivers[0].instance
     sinks = {s.instance for s in signal.sinks} - {driver}
+    port = signal.net.name if PORT in sinks else None
+    if port and any(port in (route.to or []) for route in routes) and port in design.instances:
+        raise AbutError(
+            f"net `{signal}`: `to` lists {port}, which is both an output port of the top module "
+            "and an instance; rename one of them"
+        )
+    # A route names the port by its own name.
+    wanted = [None if route.to is None else [PORT if n == port else n for n in route.to]
+              for route in routes]
+    if signal.other_reads and any(to is None or PORT in to for to in wanted) and port:
+        raise AbutError(
+            f"net `{signal}` cannot be routed to the top module's port: it is also read at "
+            f"{', '.join(signal.other_reads)}, which abut cannot move to the driver's side of "
+            "the feedthroughs"
+        )
     elsewhere = (
         f"is read at {', '.join(signal.other_reads)}, which abut cannot reroute; only port "
         "connections of instances directly in the top module are supported"
@@ -349,7 +402,7 @@ def _paths(design: Design, signal: Signal, routes: list[Route]) -> dict[str, lis
             f"rest on the original net, list them, e.g. `to = [\"{min(sinks)}\"]`"
         )
     paths: dict[str, list[str]] = {}
-    for route in routes:
+    for route, to in zip(routes, wanted, strict=True):
         for name in route.via:
             if name not in design.instances:
                 raise AbutError(f"net `{signal}`: via instance {name} is not in the design")
@@ -362,7 +415,7 @@ def _paths(design: Design, signal: Signal, routes: list[Route]) -> dict[str, lis
                     f"net `{signal}`: {name} already has port(s) {', '.join(sorted(clash))}; "
                     "has this design already been routed?"
                 )
-        for sink in sorted(sinks) if route.to is None else route.to:
+        for sink in sorted(sinks) if to is None else to:
             if sink not in sinks:
                 raise AbutError(f"net `{signal}` has no sink on {sink}")
             if sink in paths:
@@ -407,6 +460,16 @@ def _route_signal(design: Design, signal: Signal, routes: list[Route], plan: Pla
     # and a new net for each feedthrough.
     net = signal.net
     leaving = {driver: net.name} | {n: feedthrough_net(net.name, n) for n in interior}
+    if PORT in paths:
+        # The port keeps its name, so the last block before it drives the original net, and
+        # the driver a new one.
+        leaving[driver] = feedthrough_net(net.name, driver)
+        leaving[parent[PORT]] = net.name
+    for name in leaving.values():
+        if name != net.name:
+            if name in design.nets:
+                raise AbutError(f"net name `{name}` already exists in the top module")
+            plan.new_nets[name] = net.name
 
     # What each block's feedthrough is called, and its registers. Routes that share a
     # block must agree.
@@ -467,8 +530,6 @@ def _route_signal(design: Design, signal: Signal, routes: list[Route], plan: Pla
                     f"and `{net2}` in {block2}"
                 )
         in_port, out_port = feedthrough_ports(name)
-        if leaving[node] in design.nets:
-            raise AbutError(f"net name `{leaving[node]}` already exists in the top module")
         for ft in plan.feedthroughs:
             if ft.instance == node and ft.source == net.name and ft.part.overlaps(signal.part):
                 raise AbutError(
@@ -491,23 +552,41 @@ def _route_signal(design: Design, signal: Signal, routes: list[Route], plan: Pla
                 registers=registers[node],
             )
         )
-        plan.new_nets[leaving[node]] = net.name
 
+    if PORT in paths:
+        _move_driver(signal, paths, leaving[driver], plan)
     for sink in signal.sinks:
         sink_path = paths.get(sink.instance)
         if sink_path is None:
             continue
         port = f"{sink.instance}.{sink.port}"
-        if not signal.part.covers(sink.part):
+        if sink.instance != PORT and not signal.part.covers(sink.part):
             raise AbutError(
                 f"net `{signal}`: {port} also reads other bits, as "
                 f"`{signal_of(net, sink.part)}`; route all of them, or list the other sinks in `to`"
             )
-        if plan.reconnect_of(sink):
+        part = sink.part.common(signal.part)
+        if plan.reconnect_of(sink, part):
             raise AbutError(f"net `{signal}`: another route already goes to {port}")
         plan.reconnects.append(
-            Reconnect(sink, leaving[sink_path[-2]], tuple(sink_path[1:-1]), latency[sink.instance])
+            Reconnect(sink, part, leaving[sink_path[-2]], tuple(sink_path[1:-1]),
+                      latency[sink.instance])
         )
+
+
+def _move_driver(signal: Signal, paths: dict[str, list[str]], new_net: str, plan: Plan) -> None:
+    """Move the driver of an output port, and the sinks without a route, to a new net."""
+    (driver,) = signal.drivers
+    staying = [s for s in signal.sinks if s.instance not in paths]
+    for connection in [driver, *staying]:
+        if not signal.part.covers(connection.part):
+            raise AbutError(
+                f"net `{signal}`: {connection.instance}.{connection.port} also connects to other "
+                f"bits, as `{signal_of(signal.net, connection.part)}`. A route to the top "
+                "module's port moves this connection to another net, so it must have all of "
+                "its bits"
+            )
+        plan.reconnects.append(Reconnect(connection, connection.part, new_net, (), 0))
 
 
 def _clock_net(design: Design, signal: Signal, instance: str, layout: Layout) -> str:

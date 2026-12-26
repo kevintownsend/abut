@@ -6,7 +6,7 @@ per decision, so that the reasoning behind them is not lost.
 ## Adding a decision
 
 1. Copy [`template.md`](template.md) to `NNNN-short-title.md`, using the next
-   free number (for example `0008-pin-placement.md`).
+   free number (for example `0009-pin-placement.md`).
 2. Fill it in and set its status to `Proposed`.
 3. When it is agreed, set the status to `Accepted`.
 
@@ -24,4 +24,5 @@ the rest still holds.
 | [0004](0004-feedthrough-representation.md) | How a feedthrough appears in the RTL | Accepted, changed in part by 0005 and 0006 |
 | [0005](0005-repeated-modules.md) | The user chooses which instances of a module share a layout | Accepted |
 | [0006](0006-registered-feedthroughs.md) | Registered feedthroughs | Accepted |
-| [0007](0007-parts-of-nets.md) | Slices, struct fields and other parts of nets | Proposed |
+| [0007](0007-parts-of-nets.md) | Slices, struct fields and other parts of nets | Accepted |
+| [0008](0008-top-level-ports.md) | Nets that touch the top module's ports | Accepted |

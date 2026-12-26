@@ -14,6 +14,7 @@ from pyslang import Bag, DiagnosticEngine, SourceManager, ast, parsing, syntax
 
 from .errors import AbutError
 from .model import (
+    PORT,
     Connection,
     Declaration,
     Design,
@@ -30,6 +31,12 @@ _DIRECTIONS = {
     ast.ArgumentDirection.In: Direction.IN,
     ast.ArgumentDirection.Out: Direction.OUT,
     ast.ArgumentDirection.InOut: Direction.INOUT,
+}
+# What a port of the top module is to the net inside.
+_SEEN_FROM_INSIDE = {
+    Direction.IN: Direction.OUT,
+    Direction.OUT: Direction.IN,
+    Direction.INOUT: Direction.INOUT,
 }
 
 _REFERENCES = (ast.ExpressionKind.NamedValue, ast.ExpressionKind.HierarchicalValue)
@@ -95,7 +102,8 @@ class _Builder:
         # To evaluate the bounds of selects, which may use parameters.
         self._context = ast.EvalContext(ast.ASTContext(top.body, ast.LookupLocation.max))
 
-        top_ports = {p.name for p in top.body.portList}
+        top_ports = {p.name: p.direction for p in top.body.portList
+                     if p.kind == ast.SymbolKind.Port}
         nets: dict[str, Net] = {}
         instances: dict[str, Instance] = {}
         modules: dict[str, ModuleDef] = {}
@@ -106,12 +114,21 @@ class _Builder:
                 raise AbutError(f"instance arrays are not supported yet: {member.name}")
             if member.kind in (ast.SymbolKind.Net, ast.SymbolKind.Variable):
                 self._symbols[member.name] = member
-                nets[member.name] = Net(
+                net = Net(
                     name=member.name,
                     type=_net_type(member.type),
-                    is_top_port=member.name in top_ports,
                     declaration=self._declaration(member),
                 )
+                nets[member.name] = net
+                if member.name in top_ports:
+                    net.connections.append(Connection(
+                        instance=PORT,
+                        port=member.name,
+                        direction=_SEEN_FROM_INSIDE[_DIRECTIONS[top_ports[member.name]]],
+                        width=net.type.width,
+                        part=net.whole,
+                        expr=net.declaration.span,
+                    ))
                 continue
             if member.kind != ast.SymbolKind.Instance:
                 continue
@@ -254,14 +271,15 @@ class _Builder:
         start, end = statement.sourceRange.start, statement.sourceRange.end
         file = self._file(start, end)
         type_ = dimensions = None
-        if type(statement).__name__ in _DECLARATIONS and file is not None:
+        type_node = _declared_type(statement)
+        if type_node is not None and file is not None:
             text = file.read_bytes()
 
             def source(node) -> str:
                 return text[node.sourceRange.start.offset : node.sourceRange.end.offset].decode()
 
-            type_ = str(statement.type).strip() and source(statement.type)
-            if type(statement.type).__name__ == "ImplicitTypeSyntax":  # `wire [7:0] n;`
+            type_ = str(type_node).strip() and source(type_node)
+            if type(type_node).__name__ == "ImplicitTypeSyntax":  # `wire [7:0] n;`
                 type_ = f"logic {type_}".strip()
             dimensions = "".join(f" {source(d)}" for d in s.dimensions)
         elif _is_vector(member.type):
@@ -425,6 +443,26 @@ class _Builder:
             path = Path(self.sm.getFileName(location))
             found.add(self._by_resolved.get(path.resolve()))
         return found.pop() if len(found) == 1 else None
+
+
+def _declared_type(statement):
+    """The syntax of the type in a net's or a port's declaration, or None if there is none."""
+    kind = type(statement).__name__
+    if kind in _DECLARATIONS:
+        return statement.type
+    if kind == "PortDeclarationSyntax":
+        return getattr(statement.header, "dataType", None)
+    if kind != "ImplicitAnsiPortSyntax":
+        return None
+    # In `input req_t a, b`, the second port has the direction and type of the first.
+    found = None
+    for port in statement.parent.ports:
+        header = getattr(port, "header", None)
+        if header is not None and str(header).strip():
+            found = getattr(header, "dataType", None)
+        if port == statement:
+            break
+    return found
 
 
 def _targets(expr) -> list:

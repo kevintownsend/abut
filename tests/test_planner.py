@@ -91,18 +91,6 @@ def test_impossible_routes(two_sinks, entries, message):
     plan_error(two_sinks, *entries, match=message)
 
 
-def test_net_on_a_top_level_port(write_sv):
-    top = """
-    module top (output logic n);
-        source u_s (.o(n));
-        empty  u_f ();
-        sink   u_t (.i(n));
-    endmodule
-    """
-    sources = write_sv(top=top, source=SOURCE, sink=SINK, empty=EMPTY)
-    plan_error(sources, {"net": "n", "via": ["u_f"]}, match="top-level port")
-
-
 def test_repeated_module_needs_a_choice(write_sv):
     top = """
     module top ();

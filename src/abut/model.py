@@ -13,6 +13,9 @@ from pathlib import Path
 
 from .parts import NetType, Part
 
+# Stands for the top module's own port where a connection or a path names an instance.
+PORT = "(port)"
+
 
 class Direction(Enum):
     IN = "input"
@@ -34,6 +37,9 @@ class Connection:
     """A net of the top module, or a part of one, in the connection of an instance's port.
 
     A port has several of these if it connects to a concatenation.
+
+    A net that is a port of the top module has one for that port too, with `PORT` as its
+    instance. Its direction is as the net sees it: an input of the top drives the net.
     """
 
     instance: str
@@ -72,7 +78,6 @@ class Net:
 
     name: str
     type: NetType
-    is_top_port: bool
     declaration: Declaration
     connections: list[Connection] = field(default_factory=list)
     # Where anything but a port of a direct child instance uses the net: logic in
@@ -80,6 +85,10 @@ class Net:
     # The rewriter cannot move these.
     other_reads: list[Use] = field(default_factory=list)
     other_drivers: list[Use] = field(default_factory=list)
+
+    @property
+    def is_top_port(self) -> bool:
+        return any(c.instance == PORT for c in self.connections)
 
     @property
     def whole(self) -> Part:

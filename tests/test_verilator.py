@@ -48,10 +48,18 @@ def lint(sources: list[Path], *flags: str) -> None:
     run("verilator", "--lint-only", "-Wall", *flags, "--top-module", "top", *sources)
 
 
-def simulate(sources: list[Path], outputs: dict[str, int], work: Path) -> list[str]:
-    """Clock `top` and return its outputs (name -> width), one line per cycle."""
+def simulate(sources: list[Path], outputs: dict[str, int], work: Path,
+             inputs: dict[str, int] | None = None) -> list[str]:
+    """Clock `top` and return its outputs (name -> width), one line per cycle.
+
+    Its inputs start at zero and change every cycle.
+    """
     work.mkdir()
+    inputs = inputs or {}
     decls = "\n".join(f"    logic [{w - 1}:0] {name};" for name, w in outputs.items())
+    decls += "".join(f"\n    logic [{w - 1}:0] {name} = 0;" for name, w in inputs.items())
+    steps = " ".join(f"{name} = {name} + {w}'d{37 + 2 * i};"
+                     for i, (name, w) in enumerate(inputs.items()))
     tb = work / "tb.sv"
     tb.write_text(f"""
 module tb;
@@ -62,7 +70,7 @@ module tb;
         repeat ({CYCLES}) begin
             #5 clk = 1;
             #5 $display("OUT{' %h' * len(outputs)}", {", ".join(outputs)});
-            clk = 0;
+            clk = 0; {steps}
         end
         $finish;
     end
@@ -77,11 +85,11 @@ endmodule
     return lines
 
 
-def simulate_both(before, after, outputs, tmp_path) -> tuple[list[str], list[str]]:
+def simulate_both(before, after, outputs, tmp_path, inputs=None) -> tuple[list[str], list[str]]:
     """Simulate two versions of a design side by side; building them takes most of the time."""
     with ThreadPoolExecutor(2) as pool:
-        first = pool.submit(simulate, before, outputs, tmp_path / "sim_before")
-        second = pool.submit(simulate, after, outputs, tmp_path / "sim_after")
+        first = pool.submit(simulate, before, outputs, tmp_path / "sim_before", inputs)
+        second = pool.submit(simulate, after, outputs, tmp_path / "sim_after", inputs)
         return first.result(), second.result()
 
 
@@ -413,3 +421,53 @@ def test_implicit_connections(connections, write_sv, tmp_path):
     sources = write_sv(top=dedent(top), counter=COUNTER, register=REGISTER, empty=EMPTY)
     spec = routes({"net": "i", "via": ["u_f"]})
     assert_same_behavior(sources, spec, {"q": 8}, ["u_f"], tmp_path)
+
+
+PORTS_TOP = """
+module top (
+    input  logic       clk,
+    input  logic [7:0] cfg_i,
+    output logic [7:0] stat_o,
+    output logic [7:0] seen_o,
+    output logic       e_o
+);
+    register #(1) u_e  (.clk(clk), .i(cfg_i[0]), .q(e_o));
+    side          u_s  (.ck(clk));
+    register #(8) u_in (.clk(clk), .i(cfg_i), .q(stat_o));
+    register #(8) u_m  (.clk(clk), .i(stat_o), .q(seen_o));
+endmodule
+"""
+SIDE = """
+module side (input logic ck);
+    logic unused;
+    assign unused = ck;
+endmodule
+"""
+PORTS_INPUTS, PORTS_OUTPUTS = {"cfg_i": 8}, {"stat_o": 8, "seen_o": 8, "e_o": 1}
+
+
+def test_top_level_ports(write_sv, tmp_path):
+    sources = write_sv(top=PORTS_TOP, register=REGISTER, side=SIDE)
+    spec = routes({"net": "cfg_i", "via": ["u_s"], "to": ["u_in"]},
+                  {"net": "stat_o", "via": ["u_s"], "to": ["stat_o"]})
+    _, routed, _ = route_to(sources, spec, tmp_path / "routed")
+    lint(routed, "-Wno-UNUSEDSIGNAL")
+    before, after = simulate_both(sources, routed, PORTS_OUTPUTS, tmp_path, PORTS_INPUTS)
+    assert len(set(before)) > 100
+    assert after == before
+
+
+def test_registers_at_top_level_ports(write_sv, tmp_path):
+    """One cycle on the way in and two on the way out; only the port gets the second part."""
+    sources = write_sv(top=PORTS_TOP, register=REGISTER, side=SIDE)
+    spec = routes({"net": "cfg_i", "via": ["u_s"], "to": ["u_in"], "registers": 1},
+                  {"net": "stat_o", "via": ["u_s"], "to": ["stat_o"], "registers": 2},
+                  modules=({"name": "side", "clock": "ck"},))
+    _, routed, _ = route_to(sources, spec, tmp_path / "routed")
+    lint(routed, "-Wno-UNUSEDSIGNAL")
+    before, after = simulate_both(sources, routed, PORTS_OUTPUTS, tmp_path, PORTS_INPUTS)
+    delay = {"stat_o": 3, "seen_o": 1, "e_o": 0}
+    for i, name in enumerate(PORTS_OUTPUTS, start=1):
+        first, second = ([line.split()[i] for line in lines] for lines in (before, after))
+        assert len(set(first)) > 1
+        assert second[delay[name]:] == first[:CYCLES - delay[name]], name

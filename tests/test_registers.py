@@ -190,4 +190,4 @@ def test_aligned_nets(design, tmp_path):
 
 def test_aligned_nets_that_never_meet(design, tmp_path):
     error(design(), routes(aligned=(["data", "nothing"],)), tmp_path, "`nothing` is not in")
-    error(design(), routes(aligned=(["data", "clk"],)), tmp_path, "no instance reads `data`")
+    error(design(), routes(aligned=(["data", "clk"],)), tmp_path, "nothing reads `data`")
