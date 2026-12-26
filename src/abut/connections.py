@@ -7,7 +7,7 @@ not be next to the driver.
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from .model import Connection, Design, Direction
+from .model import PORT, Connection, Design, Direction
 from .planner import Plan, Signal, signal_of, unroutable_reason
 
 
@@ -20,30 +20,34 @@ class BlockConnection:
     via: tuple[str, ...]  # the blocks its route passes through, if it has one
 
 
-def block_connections(design: Design, plan: Plan | None = None) -> list[BlockConnection]:
+def block_connections(design: Design, plan: Plan | None = None,
+                      ports: bool = False) -> list[BlockConnection]:
     """Every pair of blocks where one drives a net that the other reads.
 
-    They are sorted by blocks, so that connections between the same two are together.
+    With `ports`, the top module's own ports count as a block. The result is sorted by
+    blocks, so that connections between the same two are together.
     """
     found = set()
-    for signal, driver, sink in _pairs(design):
-        reconnect = plan.reconnect_of(sink) if plan else None
-        found.add(BlockConnection(str(signal), driver.part.common(sink.part).width,
+    for signal, driver, sink in _pairs(design, ports):
+        part = driver.part.common(sink.part)
+        reconnect = plan.reconnect_of(sink, part) if plan else None
+        found.add(BlockConnection(str(signal), part.width,
                                   driver.instance, sink.instance,
                                   reconnect.via if reconnect else ()))
     order = {name: i for i, name in enumerate(design.instances)}
-    return sorted(found, key=lambda c: (order[c.driver], order[c.sink], c.net))
+    return sorted(found, key=lambda c: (order.get(c.driver, -1), order.get(c.sink, len(order)),
+                                        c.net))
 
 
-def notes(design: Design) -> list[str]:
+def notes(design: Design, ports: bool = False) -> list[str]:
     """What else the user should know: limits of the listed nets, and what is not listed."""
     result = []
     noted: set[tuple[str, str]] = set()  # the other reads that a note on a listed net gives
-    for signal, _, sink in _pairs(design):
+    for signal, _, sink in _pairs(design, ports):
         reason = unroutable_reason(signal)
         if reason:
             result.append(f"{signal} cannot take a feedthrough: it {reason}")
-        elif not signal.part.covers(sink.part):
+        elif sink.instance != PORT and not signal.part.covers(sink.part):
             whole = signal_of(signal.net, sink.part)
             result.append(
                 f"{signal} cannot take a feedthrough to {sink.instance}, which reads it as part "
@@ -55,6 +59,8 @@ def notes(design: Design) -> list[str]:
 
     for net in design.nets.values():
         for driver in net.drivers:
+            if driver.instance == PORT and not ports:
+                continue
             driven = signal_of(net, driver.part)
             assert driven is not None  # what a port connects to is written as a single select
             places = [p for p in driven.other_reads if (net.name, p) not in noted]
@@ -63,7 +69,8 @@ def notes(design: Design) -> list[str]:
                     f"{driven} from {driver.instance} goes to logic or a generate block at "
                     f"{', '.join(places)}; blocks it reaches from there are not listed"
                 )
-        joined = _joined_by_inouts(net.connections)
+        joined = _joined_by_inouts(
+            [c for c in net.connections if ports or c.instance != PORT])
         if joined:
             result.append(f"{net.name} joins {', '.join(joined)} through inout ports; "
                           "this is not listed")
@@ -82,11 +89,13 @@ def _joined_by_inouts(connections: list[Connection]) -> list[str]:
     ))
 
 
-def _pairs(design: Design) -> Iterator[tuple[Signal, Connection, Connection]]:
+def _pairs(design: Design, ports: bool) -> Iterator[tuple[Signal, Connection, Connection]]:
     """Every driver and sink on different blocks, and the bits between them."""
     for net in design.nets.values():
         for driver in net.drivers:
             for sink in net.sinks:
+                if PORT in (driver.instance, sink.instance) and not ports:
+                    continue
                 if sink.instance == driver.instance or not sink.part.overlaps(driver.part):
                     continue
                 # Bits that no single select has are listed as the sink reads them.

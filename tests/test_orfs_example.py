@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from abut.model import PORT
 from conftest import EXAMPLES, route_to
 
 pytestmark = pytest.mark.skipif(shutil.which("tclsh") is None, reason="tclsh is not installed")
@@ -98,6 +99,8 @@ def test_every_port_bit_has_a_pin(design, pins):
     ports = defaultdict(set)
     for net in design.nets.values():
         for c in net.connections:
+            if c.instance == PORT:
+                continue
             bits = [c.port] if c.width == 1 else [f"{c.port}[{i}]" for i in range(c.width)]
             ports[design.instances[c.instance].module].update(bits)
     assert {block: set(p) for block, p in pins.items()} == ports

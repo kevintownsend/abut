@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .errors import AbutError
-from .model import Design, ModuleDef, Span
+from .model import PORT, Design, ModuleDef, Span
 from .planner import Layout, Plan, feedthrough_ports
 
 
@@ -92,9 +92,12 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
             file = _editable(inst.file, f"instance {name}")
             edits[file].append(Edit(inst.close_paren, inst.close_paren, sep + ", ".join(conns)))
 
-    # 4. Move each sink beyond a feedthrough onto the feedthrough's output.
+    # 4. Move each sink beyond a feedthrough onto the feedthrough's output. For an output
+    # port of the top module, move the driver instead.
     for rc in plan.reconnects:
         conn = rc.connection
+        if conn.instance == PORT:
+            continue
         file = _editable(conn.expr.file, f"the connection to {conn.instance}.{conn.port}")
         edits[file].append(Edit(conn.expr.start, conn.expr.end, conn.template.format(rc.new_net)))
 

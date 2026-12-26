@@ -34,6 +34,8 @@ def main(argv: list[str] | None = None) -> int:
 
     nets = sub.add_parser("nets", help="list the nets between blocks, to compare with a floorplan")
     add_common(nets, routes_required=False)
+    nets.add_argument("--ports", action="store_true",
+                      help="also list connections to the top module's own ports")
     add_common(sub.add_parser("plan", help="show the feedthroughs the routes need"))
     route = sub.add_parser("route", help="write the design with feedthroughs inserted")
     add_common(route)
@@ -60,7 +62,7 @@ def _run(args: argparse.Namespace) -> int:
 
     plan = plan_feedthroughs(design, spec) if spec else None
     if args.command == "nets":
-        _list_nets(design, plan)
+        _list_nets(design, plan, args.ports)
         return 0
     assert spec is not None and plan is not None  # `plan` and `route` require --routes
     _report(plan, [c.name for c in spec.modules if c.layout or c.groups])
@@ -70,8 +72,8 @@ def _run(args: argparse.Namespace) -> int:
     return 0
 
 
-def _list_nets(design: Design, plan: Plan | None) -> None:
-    connections = block_connections(design, plan)
+def _list_nets(design: Design, plan: Plan | None, ports: bool) -> None:
+    connections = block_connections(design, plan, ports)
     rows: list[tuple[str, ...]] = [("net", "bits", "from", "to", "via")]
     rows += [(c.net, str(c.width), c.driver, c.sink, ", ".join(c.via) or "-") for c in connections]
     if plan is None:
@@ -82,8 +84,13 @@ def _list_nets(design: Design, plan: Plan | None) -> None:
                  for i, (text, w) in enumerate(zip(row, widths, strict=True))]
         print("  ".join(cells).rstrip())
     nets = len({c.net for c in connections})
-    print(f"{nets} net(s) between blocks, {len(connections)} connection(s)")
-    for note in notes(design):
+    print(f"{nets} net(s) between blocks{' or ports' if ports else ''}, "
+          f"{len(connections)} connection(s)")
+    left_out = len(block_connections(design, ports=True)) - len(connections)
+    if left_out:
+        print(f"{left_out} connection(s) to the top module's ports not listed; "
+              "--ports lists them")
+    for note in notes(design, ports):
         print(f"note: {note}")
 
 

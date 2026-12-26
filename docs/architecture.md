@@ -70,7 +70,7 @@ nets = ["a_to_d", "a_to_d_valid"]
   register on its route. `abut plan` and `abut route` report how many cycles each sink
   is delayed.
 - `[[aligned]]` lists nets that belong together. Wherever an instance reads more than one
-  of them, `abut` stops if they are not delayed by the same number of cycles.
+  of them, or more than one is an output of the top module, `abut` stops if they are not delayed by the same number of cycles.
 - The registers use the rising edge and have no reset.
 - Feedthroughs of the same name in a shared layout have the same number of registers.
 
@@ -107,6 +107,24 @@ via = ["u_b"]
 
 `parts.py` compares parts by their bits, so `bus[W-1:0]` in the RTL matches `bus[7:0]` in
 the routes file when `W` is 8.
+
+## Top-level ports
+
+A route can start at an input port of the top module or end at an output port
+([decision 0008](decisions/0008-top-level-ports.md)). The top module's own ports do not
+change.
+
+- **Inputs** work like any other net, with the port in place of the driver.
+- **For outputs, the driver moves.** The port's name cannot change, so the last feedthrough
+  drives it, and the block that drove it moves to a new net, `stat_o__ft_u_inner`. Blocks
+  that read the net and have no route move with the driver.
+- `to` names an output port by the name of its net. Without `to`, a route goes to the port
+  and to every block that reads the net.
+- An output's name now refers to the end of the path. Look for the driver's end under the
+  new name in constraints and testbenches.
+
+In the model, a port is a connection of its net like those of the blocks, with `PORT` in
+place of an instance.
 
 ## Repeated modules
 
@@ -161,8 +179,10 @@ Each of these stops with an error that names the limit, not wrong output.
   statements, not `tile u_t0 (...), u_t1 (...);`.
 - A module that also has instances below the top's direct children can get
   feedthroughs only in copies, because editing it would change those instances too.
-- Nets that touch a top-level port, `inout`s, and nets with several drivers
-  cannot be routed.
+- `inout`s and nets with several drivers cannot be routed.
+- A top-level port must have the same name as its net, unlike `input .p(n)`. A net cannot be
+  routed to an output port if logic in the top module reads it too, nor straight from an
+  input to an output.
 - Text that comes from a macro or an included file cannot be edited.
 - Only sinks on the top module's direct child instances can be rerouted. If a net is also
   read elsewhere (logic in the top module, instances in generate blocks,

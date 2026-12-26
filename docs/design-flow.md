@@ -65,8 +65,8 @@ blocks on paper or in your floorplanning tool:
 
 - **Place blocks with many connections next to each other.** Every net between
   neighbors is one that needs no feedthrough.
-- **Place blocks that connect to the chip's inputs and outputs on the outside.** `abut`
-  cannot route a net that is a port of the top module through another block.
+- **Place blocks that connect to the chip's inputs and outputs on the outside.** An inner
+  block can only reach them through feedthroughs in the blocks around it.
 - **Make neighbors' shared edges line up,** and use sizes that are whole numbers of
   placement rows and routing tracks, so that pins on both sides can be on a track.
 - **Decide on gaps now.** With a gap, facing pins are joined by short wires. Without
@@ -83,6 +83,7 @@ net     bits  from  to
 a_to_b     1  u_a   u_b
 a_to_d     8  u_a   u_d
 2 net(s) between blocks, 2 connection(s)
+7 connection(s) to the top module's ports not listed; --ports lists them
 ```
 
 Compare each line with the floorplan. If the two blocks share an edge, or face each
@@ -90,8 +91,12 @@ other across a gap, the connection needs nothing. Touching at a corner does not 
 Here `u_a` and `u_b` are neighbors, but `u_a` and `u_d` are not, so `a_to_d` needs a
 feedthrough.
 
-`abut` cannot make this comparison, because it does not know where the blocks are. Nets
-that connect a block only to the top module's own ports are not listed.
+`abut` cannot make this comparison, because it does not know where the blocks are.
+
+Connections to the top module's own ports are only counted, because clocks and resets
+would fill the list. If some blocks are not on the outside, add `--ports` to list them too,
+with `(port)` as one end, and check that each block with one is where the port is. The
+clock is an exception: leave it to clock tree synthesis.
 
 `abut` also does not follow a net through logic in the top module, not even a plain
 `assign b = a;`, which some tools that generate top modules write. It says so below the
@@ -114,6 +119,7 @@ net     bits  from  to   via
 a_to_b     1  u_a   u_b  -
 a_to_d     8  u_a   u_d  u_b
 2 net(s) between blocks, 2 connection(s)
+7 connection(s) to the top module's ports not listed; --ports lists them
 ```
 
 If a sink reads only part of a net, the list shows that part, such as `bus[7:0]`. Give the
@@ -171,6 +177,20 @@ with the RTL.
   net = "n"
   via = ["u_x", "u_y"]
   to = ["u_q"]
+  ```
+
+- **Nets of the top module's ports** can have routes too. For an input, `via` starts at the
+  port. For an output it ends there, and `to` can list the port by its name:
+
+  ```toml
+  [[route]]
+  net = "cfg_i"        # an input, through u_edge to the blocks that read it
+  via = ["u_edge"]
+
+  [[route]]
+  net = "stat_o"       # an output, through u_edge to the port only
+  via = ["u_edge"]
+  to = ["stat_o"]
   ```
 
 - **Neighbors need no route.** Nets that are not in the file are left as they are.

@@ -1,6 +1,6 @@
 # 0007: Slices, struct fields and other parts of nets
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-25
 
 ## Context
