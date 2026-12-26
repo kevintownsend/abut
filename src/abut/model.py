@@ -135,3 +135,6 @@ class Design:
     nets: dict[str, Net]
     files: list[Path]
     definitions: set[str]  # the names of all modules
+    # Instances in the top module's generate blocks, as `u_x at file:line`. The rest of the
+    # model leaves them out.
+    generated: list[str]
