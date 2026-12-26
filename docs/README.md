@@ -3,12 +3,19 @@
 Documentation for `abut`, an open source EDA tool for adding feedthroughs
 to SystemVerilog designs.
 
-## Contents
+## Using abut
+
+- [Why abut blocks?](why-abutment.md): what abutment and near-abutment gain and
+  cost, and why they need feedthroughs.
+- [Designing with abutted blocks](design-flow.md): the steps from RTL to a finished
+  layout, and where `abut` fits in.
+- [Using abut with OpenROAD-flow-scripts](openroad.md): running `abut` as part
+  of synthesis.
+
+## About the project
 
 - [Architecture](architecture.md): how the tool is put together, and its
   current limits.
-- [Using abut with OpenROAD-flow-scripts](openroad.md): running `abut` as part
-  of synthesis.
 - [Glossary](glossary.md): the terms used throughout the project.
 - [Design decisions](decisions/README.md): a record of design decisions, why
   they were made and what was considered instead.
