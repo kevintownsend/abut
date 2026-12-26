@@ -17,7 +17,8 @@ before it, and only the frontend knows about pyslang.
 | Rewriter | `rewrite.py` | Applies the plan as text edits to the original files. |
 
 `abut nets` stops before the rewriter. It lists the connections between blocks
-(`connections.py`), and their routes if there is a routes file.
+(`connections.py`), and their routes if there is a routes file. It notes what it leaves out:
+connections through logic in the top module, blocks in generate blocks, and `inout`s.
 
 `abut` does not place blocks or choose paths; see
 [decision 0003](decisions/0003-routes-file.md).

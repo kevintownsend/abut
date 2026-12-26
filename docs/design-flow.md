@@ -93,6 +93,18 @@ feedthrough.
 `abut` cannot make this comparison, because it does not know where the blocks are. Nets
 that connect a block only to the top module's own ports are not listed.
 
+`abut` also does not follow a net through logic in the top module, not even a plain
+`assign b = a;`, which some tools that generate top modules write. It says so below the
+list:
+
+```text
+note: a from u_a goes to logic or a generate block at top.sv:5; blocks it reaches from there are not listed
+```
+
+Look at that line. If the net goes on to another block, connect the two blocks with one net
+instead, so that it is listed and can be routed. There are similar notes for blocks in
+generate blocks and for `inout` ports; check those connections by hand.
+
 Once you have a routes file (step 4), give it instead of `--top`, and the list also shows
 which blocks each connection passes through:
 

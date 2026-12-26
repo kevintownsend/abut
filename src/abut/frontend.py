@@ -149,6 +149,7 @@ class _Builder:
             nets=nets,
             files=self.files,
             definitions={d.name for d in self.compilation.getDefinitions()},
+            generated=self._generated(top.body),
         )
 
     def _count_instances(self, top) -> Counter:
@@ -171,6 +172,21 @@ class _Builder:
 
         walk(top.body)
         return counts
+
+    def _generated(self, scope, inside: bool = False) -> list[str]:
+        """The instances in generate blocks. A loop repeats the same text, so they count once."""
+        found: list[str] = []
+        for member in scope:
+            if member.kind in (ast.SymbolKind.Instance, ast.SymbolKind.InstanceArray):
+                if inside:
+                    found.append(f"{member.name} at {self._place(member.location)}")
+            elif member.kind == ast.SymbolKind.GenerateBlock:
+                if not member.isUninstantiated:
+                    found += self._generated(member, inside=True)
+            elif member.kind == ast.SymbolKind.GenerateBlockArray:
+                for entry in member.entries:
+                    found += self._generated(entry, inside=True)
+        return list(dict.fromkeys(found))
 
     def _instance(self, member) -> Instance:
         s = member.syntax  # HierarchicalInstanceSyntax: `u_x (...)`

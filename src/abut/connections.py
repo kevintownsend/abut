@@ -7,7 +7,7 @@ not be next to the driver.
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from .model import Connection, Design
+from .model import Connection, Design, Direction
 from .planner import Plan, Signal, signal_of, unroutable_reason
 
 
@@ -36,8 +36,9 @@ def block_connections(design: Design, plan: Plan | None = None) -> list[BlockCon
 
 
 def notes(design: Design) -> list[str]:
-    """What else the user should know about the listed nets."""
+    """What else the user should know: limits of the listed nets, and what is not listed."""
     result = []
+    noted: set[tuple[str, str]] = set()  # the other reads that a note on a listed net gives
     for signal, _, sink in _pairs(design):
         reason = unroutable_reason(signal)
         if reason:
@@ -50,7 +51,35 @@ def notes(design: Design) -> list[str]:
             )
         elif signal.other_reads:
             result.append(f"{signal} is also read at {', '.join(signal.other_reads)}")
+            noted.update((signal.net.name, place) for place in signal.other_reads)
+
+    for net in design.nets.values():
+        for driver in net.drivers:
+            driven = signal_of(net, driver.part)
+            assert driven is not None  # what a port connects to is written as a single select
+            places = [p for p in driven.other_reads if (net.name, p) not in noted]
+            if places:
+                result.append(
+                    f"{driven} from {driver.instance} goes to logic or a generate block at "
+                    f"{', '.join(places)}; blocks it reaches from there are not listed"
+                )
+        joined = _joined_by_inouts(net.connections)
+        if joined:
+            result.append(f"{net.name} joins {', '.join(joined)} through inout ports; "
+                          "this is not listed")
+    if design.generated:
+        result.append("blocks in generate blocks are not listed, nor are their connections: "
+                      + ", ".join(design.generated))
     return list(dict.fromkeys(result))
+
+
+def _joined_by_inouts(connections: list[Connection]) -> list[str]:
+    """The blocks that share bits of a net where at least one of the two ports is an inout."""
+    return list(dict.fromkeys(
+        a.instance for a in connections for b in connections
+        if a.instance != b.instance and a.part.overlaps(b.part)
+        and Direction.INOUT in (a.direction, b.direction)
+    ))
 
 
 def _pairs(design: Design) -> Iterator[tuple[Signal, Connection, Connection]]:
