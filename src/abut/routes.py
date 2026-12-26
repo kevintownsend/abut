@@ -8,6 +8,7 @@ import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, NoReturn, TypeGuard
 
 from .errors import AbutError
 
@@ -70,23 +71,23 @@ def load_routes(path: Path) -> RouteSpec:
     return parse_routes(data, source=str(path))
 
 
-def parse_routes(data: dict, source: str = "routes") -> RouteSpec:
-    def fail(msg: str):
+def parse_routes(data: dict[str, Any], source: str = "routes") -> RouteSpec:
+    def fail(msg: str) -> NoReturn:
         raise AbutError(f"{source}: {msg}")
 
-    def check_keys(table: dict, known: set[str], where: str) -> None:
+    def check_keys(table: dict[str, Any], known: set[str], where: str) -> None:
         unknown = sorted(set(table) - known)
         if unknown:
             fail(f"unknown key(s) in {where}: {', '.join(unknown)}")
 
-    def is_names(value) -> bool:
+    def is_names(value: object) -> TypeGuard[list[str]]:
         return isinstance(value, list) and value != [] and all(isinstance(v, str) for v in value)
 
-    def is_identifier(value) -> bool:
+    def is_identifier(value: object) -> TypeGuard[str]:
         return (isinstance(value, str)
                 and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", value) is not None)
 
-    def is_count(value) -> bool:
+    def is_count(value: object) -> TypeGuard[int]:
         return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
     check_keys(data, {"top", "route", "module", "aligned"}, "the file")
@@ -146,7 +147,7 @@ def parse_routes(data: dict, source: str = "routes") -> RouteSpec:
     entries = data.get("module", [])
     if not (isinstance(entries, list) and all(isinstance(e, dict) for e in entries)):
         fail("modules must be written as [[module]] tables")
-    modules = []
+    modules: list[ModuleChoice] = []
     for entry in entries:
         check_keys(entry, {"name", "layout", "groups", "clock"}, "a [[module]]")
         name = entry.get("name")

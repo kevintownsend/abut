@@ -49,7 +49,7 @@ class Signal:
 def signal_of(net: Net, part: Part) -> Signal | None:
     """None if no single select has these bits."""
     found = net.type.describe(part)
-    return found and Signal(net, part, *found)
+    return Signal(net, part, *found) if found else None
 
 
 def find_signal(design: Design, text: str) -> Signal:
@@ -63,7 +63,7 @@ def find_signal(design: Design, text: str) -> Signal:
         if net is None:
             raise AbutError(f"net `{name}` is not in the top module")
         part = net.type.locate(steps)
-    signal = part and signal_of(net, part)
+    signal = signal_of(net, part) if net and part else None
     if signal is None:
         known = f"net `{net.name}` has no such part" if net else "it is not in the top module"
         raise AbutError(f"net `{text}`: {known}")
@@ -193,19 +193,19 @@ def _layouts(design: Design, choices: list[ModuleChoice]) -> list[Layout]:
     for inst in design.instances.values():
         instances.setdefault(inst.module, []).append(inst.name)
 
-    layouts = []
+    layouts: list[Layout] = []
     for choice in choices:
         name = choice.name
         if name not in instances:
             raise AbutError(f"module `{name}` has no instances in the top module")
         if choice.clock and choice.clock not in design.modules[name].port_names:
             raise AbutError(f"module `{name}` has no port `{choice.clock}` to use as its clock")
-        if choice.layout is None and choice.groups is None:
-            continue  # it only names the clock
         if choice.layout == "shared":
             groups = [Group(name, instances[name])]
         elif choice.layout == "unique":
             groups = [Group(f"{name}__{i}", [i]) for i in instances[name]]
+        elif choice.groups is None:
+            continue  # it only names the clock
         else:
             groups = choice.groups
             _check_groups(name, groups, instances[name])
@@ -494,8 +494,8 @@ def _route_signal(design: Design, signal: Signal, routes: list[Route], plan: Pla
         plan.new_nets[leaving[node]] = net.name
 
     for sink in signal.sinks:
-        path = paths.get(sink.instance)
-        if path is None:
+        sink_path = paths.get(sink.instance)
+        if sink_path is None:
             continue
         port = f"{sink.instance}.{sink.port}"
         if not signal.part.covers(sink.part):
@@ -506,7 +506,7 @@ def _route_signal(design: Design, signal: Signal, routes: list[Route], plan: Pla
         if plan.reconnect_of(sink):
             raise AbutError(f"net `{signal}`: another route already goes to {port}")
         plan.reconnects.append(
-            Reconnect(sink, leaving[path[-2]], tuple(path[1:-1]), latency[sink.instance])
+            Reconnect(sink, leaving[sink_path[-2]], tuple(sink_path[1:-1]), latency[sink.instance])
         )
 
 

@@ -49,8 +49,9 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
             edits[file] += module_edits
     for name, texts in copies.items():
         module = design.modules[name]
-        at = _after_line_comment(sources[module.file], module.end)
-        edits[module.file].append(Edit(at, at, "".join(texts)))
+        file = _editable(module.file, f"module `{name}`")
+        at = _after_line_comment(sources[file], module.end)
+        edits[file].append(Edit(at, at, "".join(texts)))
 
     # 2. Declare the new nets in the top module.
     if plan.new_nets:

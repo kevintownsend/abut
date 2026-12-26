@@ -24,6 +24,7 @@ jobs:
           python-version: "3.14"
       - run: python -m pip install -e '.[dev]'
       - run: ruff check --output-format=github
+      - run: mypy
 
   python:
     name: Python 3.14

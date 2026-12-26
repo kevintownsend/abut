@@ -60,7 +60,7 @@ class NetType:
                 type_ = field[2]
                 part = Part(part.low + field[1], type_.width)
                 continue
-            if type_.bounds is None:
+            if type_.bounds is None or type_.element is None:
                 return None
             first, last = step if isinstance(step, tuple) else (step, step)
             if not all(min(type_.bounds) <= i <= max(type_.bounds) for i in (first, last)):
@@ -80,7 +80,7 @@ class NetType:
             only_child = self.bounds is not None and self.bounds[0] == self.bounds[1]
             if self.packed or not (only_child or len(self.fields) == 1):
                 return "", self
-        if self.bounds is not None:
+        if self.element is not None:
             size = self.element.width
             low, high = part.low // size, (part.end - 1) // size
             if low == high:
@@ -98,13 +98,16 @@ class NetType:
 
     def _position(self, index: int) -> int:
         """How many elements are below an index."""
+        assert self.bounds is not None
         return abs(index - self.bounds[1])
 
     def _index(self, position: int) -> int:
+        assert self.bounds is not None
         left, right = self.bounds
         return right + position if left >= right else right - position
 
     def _slice(self, low: int, high: int) -> NetType:
+        assert self.element is not None
         return NetType(
             width=(high - low + 1) * self.element.width,
             packed=self.packed,

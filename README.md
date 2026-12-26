@@ -34,7 +34,8 @@ cd examples/grid2x2
 ../../.venv/bin/abut route -r routes.toml -o out rtl/*.sv   # writes the edited RTL to out/
 ```
 
-Run the linter with `.venv/bin/ruff check` and the tests with `.venv/bin/pytest`.
+Run the linter with `.venv/bin/ruff check`, the type checker with `.venv/bin/mypy` and the
+tests with `.venv/bin/pytest`.
 If [Verilator](https://verilator.org) 5 and a C++ compiler are installed, the tests also
 lint the routed RTL and check that it simulates like the original; without Verilator
 those tests are skipped.

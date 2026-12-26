@@ -290,7 +290,7 @@ class _Builder:
     def _is_net(self, expr) -> bool:
         return self._symbols.get(expr.symbol.name) is expr.symbol
 
-    def _parts(self, expr) -> Iterator[tuple[ast.Expression, Part]]:
+    def _parts(self, expr) -> Iterator[tuple[ast.ValueExpressionBase, Part]]:
         """The nets, or parts of nets, that an expression joins together.
 
         Anything that computes a value is logic, which `_other_uses` records.
@@ -305,7 +305,7 @@ class _Builder:
         elif found := self._part(expr):
             yield found
 
-    def _part(self, expr) -> tuple[ast.Expression, Part] | None:
+    def _part(self, expr) -> tuple[ast.ValueExpressionBase, Part] | None:
         """The net and bits that a name with constant selects refers to."""
         steps: list[Step] = []
         while expr.kind in _SELECTS:
@@ -317,7 +317,7 @@ class _Builder:
         if expr.kind not in _REFERENCES or not self._is_net(expr):
             return None
         part = _net_type(expr.symbol.type).locate(steps)
-        return part and (expr, part)
+        return (expr, part) if part else None
 
     def _step(self, expr) -> Step | None:
         def constant(e) -> int | None:
