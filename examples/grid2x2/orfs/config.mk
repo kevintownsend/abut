@@ -17,6 +17,8 @@ export MACRO_PLACEMENT_TCL = $(GRID2X2)/orfs/macros.tcl
 export MACRO_ROWS_HALO_X   = 0.5
 export MACRO_ROWS_HALO_Y   = 0.5
 export PLACE_DENSITY       = 0.30
+export PDN_TCL             = $(GRID2X2)/orfs/pdn.tcl
+export GDS_LAYER_MAP       = $(GRID2X2)/orfs/layers.map
 
 # Skip IR drop analysis.
 export PWR_NETS_VOLTAGES =

@@ -8,11 +8,12 @@ export SDC_FILE = $(GRID2X2)/orfs/constraint.sdc
 # (0.036, 0.048), so a block's tracks line up with its neighbor's and the top's.
 export DIE_AREA       = 0 0 17.28 17.28
 export CORE_AREA      = 2.052 2.16 15.228 15.12
+export GDS_LAYER_MAP  = $(GRID2X2)/orfs/layers.map
 export IO_CONSTRAINTS = $(GRID2X2)/orfs/pins.tcl
 export PLACE_DENSITY  = 0.30
 
 # Leave M6 and up to the top level, which brings in power on M6.
-export PDN_TCL           = $(PLATFORM_DIR)/openRoad/pdn/BLOCK_grid_strategy.tcl
+export PDN_TCL           = $(GRID2X2)/orfs/pdn.tcl
 export MAX_ROUTING_LAYER = M5
 
 # Obstruct only the shapes in the block, so that pins on a shared edge are not
