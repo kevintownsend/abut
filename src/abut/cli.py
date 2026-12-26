@@ -1,5 +1,6 @@
 """Command-line interface.
 
+    abut nets  --top top rtl/*.sv                 list the nets between blocks
     abut plan  -r routes.toml rtl/*.sv            show the feedthroughs the routes need
     abut route -r routes.toml -o out/ rtl/*.sv    write the design with feedthroughs
 """
@@ -8,8 +9,10 @@ import argparse
 import sys
 from pathlib import Path
 
+from .connections import block_connections, notes
 from .errors import AbutError
 from .frontend import load_design
+from .model import Design
 from .planner import Plan, plan_feedthroughs
 from .rewrite import rewrite, write_outputs
 from .routes import load_routes
@@ -19,8 +22,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="abut", description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
 
-    def add_common(p: argparse.ArgumentParser) -> None:
-        p.add_argument("-r", "--routes", type=Path, required=True, help="routes TOML file")
+    def add_common(p: argparse.ArgumentParser, routes_required: bool = True) -> None:
+        p.add_argument("-r", "--routes", type=Path, required=routes_required,
+                       help="routes TOML file")
         p.add_argument("--top", help="top module (default: `top` from the routes file)")
         p.add_argument("-I", "--include-dir", type=Path, action="append", default=[],
                        metavar="DIR", help="search DIR for `include files (repeatable)")
@@ -28,6 +32,8 @@ def main(argv: list[str] | None = None) -> int:
                        help="define a preprocessor macro (repeatable)")
         p.add_argument("sources", nargs="+", type=Path, help="SystemVerilog source files")
 
+    nets = sub.add_parser("nets", help="list the nets between blocks, to compare with a floorplan")
+    add_common(nets, routes_required=False)
     add_common(sub.add_parser("plan", help="show the feedthroughs the routes need"))
     route = sub.add_parser("route", help="write the design with feedthroughs inserted")
     add_common(route)
@@ -35,6 +41,8 @@ def main(argv: list[str] | None = None) -> int:
     route.add_argument("-o", "--out", "--out-dir", type=Path, required=True, help="output directory")
 
     args = parser.parse_args(argv)
+    if not args.routes and not args.top:
+        parser.error("nets needs --top or --routes")
     try:
         return _run(args)
     except AbutError as e:
@@ -43,18 +51,38 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
-    spec = load_routes(args.routes)
+    spec = load_routes(args.routes) if args.routes else None
     design = load_design(
         args.sources, args.top or spec.top,
         include_dirs=args.include_dir, defines=args.define,
     )
 
-    plan = plan_feedthroughs(design, spec)
+    plan = plan_feedthroughs(design, spec) if spec else None
+    if args.command == "nets":
+        _list_nets(design, plan)
+        return 0
     _report(plan, [c.name for c in spec.modules if c.layout or c.groups])
     if args.command == "route":
         for path in write_outputs(rewrite(design, plan), args.out):
             print(f"wrote {path}")
     return 0
+
+
+def _list_nets(design: Design, plan: Plan | None) -> None:
+    connections = block_connections(design, plan)
+    rows = [("net", "bits", "from", "to", "via")]
+    rows += [(c.net, str(c.width), c.driver, c.sink, ", ".join(c.via) or "-") for c in connections]
+    if plan is None:
+        rows = [row[:-1] for row in rows]
+    widths = [max(map(len, column)) for column in zip(*rows)]
+    for row in rows:
+        cells = [text.rjust(w) if i == 1 else text.ljust(w)
+                 for i, (text, w) in enumerate(zip(row, widths))]
+        print("  ".join(cells).rstrip())
+    nets = len({c.net for c in connections})
+    print(f"{nets} net(s) between blocks, {len(connections)} connection(s)")
+    for note in notes(design, connections):
+        print(f"note: {note}")
 
 
 def _report(plan: Plan, repeated: list[str]) -> None:
