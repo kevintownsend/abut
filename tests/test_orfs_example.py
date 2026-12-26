@@ -10,6 +10,7 @@ import subprocess
 import tomllib
 from collections import defaultdict
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -182,3 +183,35 @@ def test_pin_metal_is_drawn(pins):
     for makefile in ("block.mk", "config.mk"):
         assert re.search(r"^export GDS_LAYER_MAP\s*= \S+/layers.map$",
                          (ORFS / makefile).read_text(), re.M)
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
+@pytest.mark.parametrize("config", ["block.mk", "config.mk"])
+def test_drc_workarounds(tmp_path, config):
+    """They have to survive ASAP7's own settings, which ORFS reads after the design's."""
+    lef = tmp_path / "platform" / "lef" / "asap7_tech_1x_201209.lef"
+    lef.parent.mkdir(parents=True)
+    lef.write_text("ENCLOSURE CUTCLASS V3 ABOVE EOL 0.02425 0.011 0.0 ;\n"
+                   "EOLKEEPOUT 0.025 EXTENSION 0.048 0.02425 0.048 CORNERONLY ;\n"
+                   "EOLKEEPOUT 0.05 EXTENSION 0.048 0.03225 0.048\n")
+    makefile = tmp_path / "Makefile"
+    makefile.write_text(f"""
+.DEFAULT_GOAL := all
+include {ORFS / config}
+PLATFORM_DIR = {tmp_path}/platform
+OBJECTS_DIR = {tmp_path}/objects
+export TECH_LEF = $(PLATFORM_DIR)/lef/asap7_tech_1x_201209.lef
+export DONT_USE_CELLS = *x1p*_ASAP7*
+export DONT_USE_CELLS += SDF*
+all: $(TECH_LEF)
+\t@echo "LEF $$TECH_LEF"
+\t@echo "DONT_USE $$DONT_USE_CELLS"
+""")
+    result = subprocess.run(["make", "-s", "-f", makefile], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    out = dict(line.split(" ", 1) for line in result.stdout.splitlines())
+    assert "OR3x1_ASAP7*" in out["DONT_USE"].split()
+    assert Path(out["LEF"]).read_text() == (
+        "ENCLOSURE CUTCLASS V3 ABOVE EOL 0.02425 0.011 0.0 ;\n"
+        "EOLKEEPOUT 0.025 EXTENSION 0.048 0.025 0.048 CORNERONLY ;\n"
+        "EOLKEEPOUT 0.05 EXTENSION 0.048 0.033 0.048\n")

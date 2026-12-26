@@ -22,9 +22,8 @@ shared edges touch.
 blocks connect only through their touching pins; the router adds nothing to them.
 In `u_b` the feedthrough is plain wires, with no buffers.
 
-KLayout's stricter ASAP7 deck (`make drc`, about 7 minutes) reports 11 violations:
-4 in the standard flip-flop cell and 7 in routing that OpenROAD's router does not
-flag. ORFS's own `gcd` design has all of the same kinds. See [issue 2](https://github.com/kevintownsend/abut/issues/2).
+KLayout's stricter ASAP7 deck reports 4 violations, all inside the library's flip-flop.
+See [DRC](#drc).
 
 `tests/test_orfs_example.py` checks the pins and placement without OpenROAD.
 
@@ -36,6 +35,7 @@ flag. ORFS's own `gcd` design has all of the same kinds. See [issue 2](https://g
 | `pins.tcl` | Pin positions in each block |
 | `macros.tcl` | Block positions in the top |
 | `pdn.tcl` | Power grid of the top and the blocks |
+| `drc.mk` | Workarounds for DRC violations |
 | `layers.map` | GDS layers, with pins drawn as metal |
 | `constraint.sdc` | Timing constraints |
 
@@ -73,6 +73,32 @@ layout in `build/work/reports/asap7/grid2x2/base`. It takes two to three minutes
 use `make -j`: ORFS's rules can fail when run in parallel.
 
 To build only the blocks, add the target `build_macros`.
+
+## DRC
+
+To run KLayout's ASAP7 deck, add the target `drc`. It takes about 7 minutes. The report
+is `build/work/reports/asap7/grid2x2/base/6_drc.lyrdb`.
+
+It reports 4 violations, all in the flip-flop `DFFHQNx1`:
+
+| Rule | Limit | Reported for |
+| ---- | ----- | ------------ |
+| `V1.S.4`: V1 corner to corner | 27 nm | Both orientations of the cell |
+| `LIG.S.4-5`: LIG spacing | 31 nm | Both orientations of the cell |
+
+These are part of ASAP7's cell library and miss their limits by a fraction of a
+nanometer. The other sizes of the cell have them too, and ORFS's own `gcd` design reports
+the same. They are not filtered out of the report. Any
+other violation is new.
+
+`drc.mk` avoids two more kinds:
+
+- **M4 wires that run side by side for less than 44 nm** (`M4.S.5`). ASAP7's technology LEF
+  has a rule against this, but OpenROAD rounds its distance down to where it has no
+  effect. `drc.mk` makes a copy of the LEF with the distance rounded up. It can go once
+  [ORFS issue 4741](https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/issues/4741)
+  is fixed.
+- **A narrow gap at a pin of `OR3x1`** (`M1.S.2`). The design does not use that cell.
 
 ## What to check after a change
 
