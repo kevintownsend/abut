@@ -631,3 +631,60 @@ endmodule
         was, now = ([line.split()[i] for line in lines] for lines in (before, after))
         assert len(set(was)) > 50
         assert now[delay + 1:] == was[1:len(was) - delay]
+
+
+ENUMS = """
+package p;
+    typedef enum logic [1:0] {IDLE, LOAD, RUN, DONE} state_t;
+    typedef struct packed {state_t state; logic [1:0] count;} req_t;
+endpackage
+module fsm #(parameter p::state_t FIRST = p::IDLE) (input logic clk, output p::state_t o);
+    p::state_t state = FIRST;
+    assign o = state;
+    always_ff @(posedge clk)
+        case (state)
+            p::IDLE: state <= p::LOAD;
+            p::LOAD: state <= p::RUN;
+            p::RUN:  state <= p::DONE;
+            default: state <= p::IDLE;
+        endcase
+endmodule
+module check (input logic clk, input p::state_t i, output logic [1:0] q);
+    always_ff @(posedge clk) q <= i == p::RUN ? 2'd3 : i;
+endmodule
+module cluster (input logic clk, input p::state_t n, output logic [1:0] q);
+    empty u_f ();
+    check u_i (.clk(clk), .i(n), .q(q));
+endmodule
+module top (input logic clk, output logic [1:0] q0, output logic [1:0] q1, output logic [1:0] q2,
+            output logic [1:0] q3, output p::state_t s_o);
+    p::state_t n;
+    p::req_t   req;
+    counter #(2)       u_c  (.clk(clk), .o(req.count));
+    fsm                u_s  (.clk(clk), .o(n));
+    fsm #(p::LOAD)     u_s2 (.clk(clk), .o(req.state));
+    fsm #(p::DONE)     u_s3 (.clk(clk), .o(s_o));
+    empty2             u_g  ();
+    cluster            u_cl (.clk(clk), .n(n), .q(q0));
+    check              u_t  (.clk(clk), .i(n), .q(q1));
+    check              u_t2 (.clk(clk), .i(req.state), .q(q2));
+    register #(2)      u_t3 (.clk(clk), .i(req.count), .q(q3));
+endmodule
+"""
+
+
+def test_enums(write_sv, tmp_path):
+    """Through a wrapper with a reader in it, as a field, and to an output port."""
+    sources = write_sv(top=ENUMS, counter=COUNTER, register=REGISTER, empty=EMPTY,
+                       empty2=EMPTY.replace("empty", "empty2"))
+    spec = routes({"net": "n", "via": ["u_g", "u_cl.u_f"], "to": ["u_cl.u_i", "u_t"]},
+                  {"net": "req.state", "via": ["u_g"]},
+                  {"net": "s_o", "via": ["u_g"], "to": ["s_o"]})
+    plan, routed, _ = route_to(sources, spec, tmp_path / "routed")
+    assert sum(not ft.inside for ft in plan.feedthroughs) == 4
+    # Several modules in one file, and only a field of the new `req` net is used.
+    lint(routed, "-Wno-DECLFILENAME", "-Wno-UNUSEDSIGNAL", "-Wno-UNDRIVEN")
+    outputs = {"q0": 2, "q1": 2, "q2": 2, "q3": 2, "s_o": 2}
+    before, after = simulate_both(sources, routed, outputs, tmp_path)
+    assert all(len({line.split()[i] for line in before}) > 2 for i in range(1, 6))
+    assert after == before

@@ -137,6 +137,7 @@ class Feedthrough:
     registers: int = 0  # between in_port and out_port; none means a plain wire
     # The blocks inside a wrapper that carry the net, instead of a wire in the wrapper.
     inside: tuple[str, ...] = ()
+    to_enum: bool = False  # out_net is an enum, which out_port's plain bits do not convert to
 
 
 @dataclass
@@ -179,6 +180,8 @@ class Reconnect:
     via: tuple[str, ...]  # the blocks on the way from the driver
     cycles: int  # added by their registers
     moves: bool = True
+    # The declaration of the enum that the connection reads, if `new_net` is a plain vector.
+    enum: Declaration | None = None
 
 
 @dataclass(frozen=True)
@@ -871,8 +874,9 @@ class _Router:
 
         for node in sorted(interior):
             into = blocks[node] if node in opened else ()
+            to_enum = signal.type.is_enum and (end is None or leaving[node] != end)
             self._add_feedthrough(scope, signal, node, names[node], registers[node],
-                                  own_ports[node], full[parent[node]], full[node], into)
+                                  own_ports[node], full[parent[node]], full[node], into, to_enum)
 
         if PORT in paths:
             self._move_driver(scope, signal, arrivals, leaving[driver])
@@ -896,7 +900,8 @@ class _Router:
             to_net = leaving[paths[end_][-2]]
             self.plan.reconnects.append(Reconnect(
                 scope.path, sink, part, to_net, tuple(through[end_]), latency[end_],
-                moves=sink.instance != PORT and to_net != net.name))
+                moves=sink.instance != PORT and to_net != net.name,
+                enum=net.declaration if net.type.is_enum and to_net == end else None))
         return self._join(reads, driver, legs, paths, through, latency, trees, output)
 
     def _arrivals(self, scope: Design, signal: Signal, reads: list[Reader],
@@ -1131,7 +1136,7 @@ class _Router:
 
     def _add_feedthrough(self, scope: Design, signal: Signal, node: str, name: str,
                          registers: int, own_port: str | None, in_net: str, out_net: str,
-                         into: tuple[str, ...]) -> None:
+                         into: tuple[str, ...], to_enum: bool) -> None:
         width = signal.part.width
         module = scope.modules[scope.instances[node].module]
         layout = self.plan.layout_of(node)
@@ -1188,6 +1193,7 @@ class _Router:
             out_net=out_net,
             registers=registers,
             inside=into,
+            to_enum=to_enum,
         ))
 
     def _move_driver(self, scope: Design, signal: Signal, arrivals: dict[str, str],

@@ -353,7 +353,11 @@ class _Builder:
         file = self._file(start, end)
         type_ = dimensions = None
         type_node = _declared_type(statement)
-        if type_node is not None and file is not None:
+        # The type or a dimension alone can come from a macro, as in "wire `REQ n;".
+        pieces = [n for n in (type_node, *s.dimensions) if n is not None and str(n).strip()]
+        ranges = [n.sourceRange for n in pieces]
+        if type_node is not None and file is not None and all(
+                self._file(r.start, r.end) == file for r in ranges):
             text = file.read_bytes()
 
             def source(node) -> str:
@@ -660,11 +664,8 @@ def _targets(expr) -> list:
 def _type_problem(type_) -> str | None:
     """Why `logic` ports cannot carry a type, as the end of "the net ...", or None.
 
-    A `logic` vector does not convert back to an enum without a cast, nor to an
-    unpacked type at all, and it rounds a real number.
+    A `logic` vector does not convert to an unpacked type, and it rounds a real number.
     """
-    if type_.isEnum:
-        return "is an enum, which cannot pass through a feedthrough yet unless in a packed struct"
     if type_.isIntegral:
         return None
     if type_.isFloating:
@@ -711,8 +712,8 @@ def _net_type(type_) -> NetType:
                 end += inner.width
         return NetType(width, type_.isIntegral, problem, fields=tuple(fields))
     if type_.isIntegral and width > 1:  # an enum, or a type such as `int`
-        return NetType(width, True, problem, (width - 1, 0), NetType(1))
-    return NetType(width, type_.isIntegral, problem)
+        return NetType(width, True, problem, (width - 1, 0), NetType(1), is_enum=type_.isEnum)
+    return NetType(width, type_.isIntegral, problem, is_enum=type_.isEnum)
 
 
 def _text(expr) -> str:

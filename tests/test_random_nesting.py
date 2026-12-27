@@ -47,7 +47,9 @@ class RandomDesign:
         self.readers = {b: self.random.sample([x for x in self.blocks if x != b],
                                               self.random.randint(1, min(3, len(self.blocks) - 1)))
                         for b in self.blocks}
-        self.text = "\n".join(self._module(path) for path in ["", *self.wrappers])
+        self.enums = {b for b in self.blocks if self.random.random() < 0.4}
+        self.text = "typedef enum logic [3:0] {ZERO, ONE} e_t;\n"
+        self.text += "\n".join(self._module(path) for path in ["", *self.wrappers])
         self.text += "".join(self._block(b) for b in self.blocks)
 
     def _grow(self, path: str, depth: int) -> None:
@@ -65,6 +67,9 @@ class RandomDesign:
     def _name(path: str) -> str:
         return path.replace(".", "_") or "top"
 
+    def _type(self, source: str) -> str:
+        return "e_t" if source in self.enums else "logic [3:0]"
+
     def _crossing(self, path: str) -> list[tuple[str, str]]:
         """The nets that go through the ports of an instance, with their directions."""
         def within(block: str) -> bool:
@@ -80,11 +85,11 @@ class RandomDesign:
 
     def _module(self, path: str) -> str:
         ports = self._crossing(path) if path else []
-        declared = [f"{d} logic [3:0] n_{self._name(s)}" for s, d in ports]
+        declared = [f"{d} {self._type(s)} n_{self._name(s)}" for s, d in ports]
         lines = [f"module m_{self._name(path)} ({', '.join(declared)});"
                  if path else "module top ();"]
         inside = {s for child in self.children[path] for s, _ in self._crossing(child)}
-        lines += [f"    logic [3:0] n_{self._name(s)};"
+        lines += [f"    {self._type(s)} n_{self._name(s)};"
                   for s in sorted(inside - {s for s, _ in ports})]
         # The names each net has here. Its driver gets the first one.
         names = {s: [f"n_{self._name(s)}"] for s in sorted(inside)}
@@ -92,7 +97,7 @@ class RandomDesign:
             if (s, "input") not in ports and self.random.random() < 0.2:
                 found.insert(0, f"d_{self._name(s)}")
                 lines += self._assign(found[1], found[0])
-                lines.insert(1, f"    logic [3:0] {found[0]};")
+                lines.insert(1, f"    {self._type(s)} {found[0]};")
         connected = []
         for child in self.children[path]:
             connections = []
@@ -103,7 +108,7 @@ class RandomDesign:
                     name = self.random.choice(found)
                     if self.random.random() < 0.3:
                         copy = f"c{len(found)}_{self._name(s)}"
-                        lines.insert(1, f"    logic [3:0] {copy};")
+                        lines.insert(1, f"    {self._type(s)} {copy};")
                         lines += self._assign(copy, name)
                         found.append(copy)
                         name = copy
@@ -123,9 +128,9 @@ class RandomDesign:
         return [f"    assign {copy} = {source};"]
 
     def _block(self, path: str) -> str:
-        ports = ", ".join(f"{d} logic [3:0] n_{self._name(s)}" for s, d in self._crossing(path))
+        ports = ", ".join(f"{d} {self._type(s)} n_{self._name(s)}" for s, d in self._crossing(path))
         return f"module m_{self._name(path)} ({ports});\n" + "".join(
-            f"    assign n_{self._name(s)} = 4'd1;\n"
+            f"    assign n_{self._name(s)} = {'ONE' if s in self.enums else "4'd1"};\n"
             for s, d in self._crossing(path) if d == "output") + "endmodule\n"
 
     def find_names(self, design) -> None:
