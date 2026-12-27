@@ -176,6 +176,8 @@ class Design:
     # model leaves them out.
     generated: list[str]
     copies: dict[str, Copy] = field(default_factory=dict)
+    # For each module, the modules that use it but are not in the top module's hierarchy.
+    other_users: dict[str, list[str]] = field(default_factory=dict)
     path: str = ""  # of the instance it describes; empty for the top module
     parent: Design | None = None
     wrappers: dict[str, Design] = field(default_factory=dict)  # the instances that are opened

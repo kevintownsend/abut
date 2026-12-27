@@ -232,6 +232,48 @@ def test_instances_outside_the_top(write_sv, tmp_path):
     assert "block" in out.definitions and out.instances["u_f"].module == "block__u_f"
 
 
+OTHER_USERS = """
+module other_chip ();
+    if (1) begin : g
+        block u_b ();
+    end
+endmodule
+module unused_wrapper ();
+    block u_b ();
+    sink  u_t (.i(1'b0));
+endmodule
+"""
+
+
+def test_modules_outside_the_top_that_use_an_edited_module(write_sv, tmp_path, capsys):
+    """They are not in the design, so nothing else would tell that the edit reaches them."""
+    top = """module top ();
+    logic n;
+    source u_s (.o(n));
+    block  u_f ();
+    sink   u_t (.i(n));
+endmodule
+"""
+    sources = write_sv(top=top, source=SOURCE, sink=SINK, block=BLOCK, others=OTHER_USERS)
+    path = tmp_path / "routes.toml"
+    path.write_text('top = "top"\n[[route]]\nnet = "n"\nvia = ["u_f"]\n')
+    assert main(["plan", "-r", str(path), *map(str, sources)]) == 0
+    warnings = capsys.readouterr().err
+    assert warnings.count("warning:") == 1  # `sink` gets no ports
+    assert "module `block` gets feedthrough ports, but other_chip, unused_wrapper also use it" in (
+        warnings)
+
+    # A copy leaves the original for the others.
+    spec = routes({"net": "n", "via": ["u_f"]}, modules=(module("block", layout="unique"),))
+    plan, _, out = route_to(sources, spec, tmp_path / "unique")
+    assert plan.warnings == []
+    assert out.instances["u_f"].module == "block__u_f"
+
+    # Without the others there is nothing to warn about.
+    plan, _, _ = route_to(sources[:-1], routes({"net": "n", "via": ["u_f"]}), tmp_path / "out")
+    assert plan.warnings == []
+
+
 def test_module_named_by_a_macro_is_not_copied(write_sv, tmp_path):
     named = "`define NAME block\nmodule `NAME ();\nendmodule\n"
     sources = two_widths(write_sv, block=named)

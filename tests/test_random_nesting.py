@@ -117,6 +117,9 @@ class RandomDesign:
         if self.random.random() < 0.1:
             return [f"    assign {copy}[1:0] = {source}[1:0];",
                     f"    assign {copy}[3:2] = {source}[3:2];"]
+        if self.random.random() < 0.1:
+            return [f"    logic [1:0] pad_{copy};",
+                    f"    assign {{pad_{copy}, {copy}}} = {{2'd2, {source}}};"]
         return [f"    assign {copy} = {source};"]
 
     def _block(self, path: str) -> str:

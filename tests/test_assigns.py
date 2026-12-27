@@ -148,7 +148,9 @@ def test_new_nets_are_declared_before_the_statement(design, tmp_path, joined):
     "logic [7:0] b;\n assign b = ~a;",
     "logic [7:0] b;\n assign #1 b = a;",
     "wire [7:0] #1 b = a;",
-    "logic [7:0] b;\n assign b = {4'd0, a[3:0]};",
+    "logic [7:0] b;\n assign b = {4'd0, ~a[3:0]};",
+    "logic [7:0] b;\n assign b = {4'd0, a[3:0] & 4'd3};",
+    "logic [15:0] c;\n wire [7:0] b = c[7:0];\n assign c = {{2{a[3:0]}}, 8'd0};",
     "logic [7:0] b;\n always_comb b = a;",
     "logic [7:0] b = a;",
     "logic [7:0] b;\n assign b = 8'(a[3:0]);",
@@ -174,6 +176,56 @@ def test_a_part_with_other_bits(design, tmp_path):
                                 tmp_path / "out")
     assert plan.routes[0].paths == {"u_h": ["u_a", "u_f", "u_h"]}
     assert "assign b = {a__ft_u_f[7:0], a[15:8]};" in written[0].read_text()
+
+
+JOINED = """localparam logic [2:0] ID = 3'd5;
+    logic [7:0] a, b;
+    logic [15:0] v;
+    assign v = {ID, a[7:4], {2{1'b0}}, b[2:0], a[3:0]};
+    src   u_a (.o(a));
+    src   u_b (.o(b));
+    empty u_f ();
+    wide  u_c (.i(v), .y());"""
+
+
+def test_constants_among_the_nets(design, nets, tmp_path):
+    """As when interrupts are joined into a vector whose first bit is not used."""
+    sources = design(body(JOINED))
+    found, notes = nets(sources)
+    assert found == [["a[3:0]", "4", "u_a", "u_c"], ["a[7:4]", "4", "u_a", "u_c"],
+                     ["b[2:0]", "3", "u_b", "u_c"]]
+    assert notes == []
+    plan, written, _ = route_to(sources, routes({"net": "a", "via": ["u_f"]}), tmp_path / "out")
+    assert plan.routes[0].paths == {"u_c": ["u_a", "u_f", "u_c"]}
+    assert "assign v = {ID, a__ft_u_f[7:4], {2{1'b0}}, b[2:0], a__ft_u_f[3:0]};" in (
+        written[0].read_text())
+    fails(sources, tmp_path, r"name at the driver, `a\[7:4\]` or `b\[2:0\]` or `a\[3:0\]`$",
+          {"net": "v", "via": ["u_f"]})
+    fails(sources, tmp_path, "has 0 instance drivers", {"net": "v[8:7]", "via": ["u_f"]})
+
+
+def test_only_constants_is_logic(design):
+    top = body("logic [7:0] b;\nassign b = {4'd1, 4'd2};\nsnk u_b (.i(b));")
+    found = load_design(design(top), "top")
+    assert found.copies == {}
+    assert found.nets["b"].other_drivers
+
+
+def test_constants_in_a_wrapper(design, nets, tmp_path):
+    wrap = """module wrap (output logic [15:0] o);
+    logic [7:0] n;
+    assign o = {n, 8'd3};
+    src   u_out (.o(n));
+    empty u_f ();
+endmodule
+"""
+    top = body("logic [15:0] v;\nwrap u_w (.o(v));\nsnk u_c (.i(v[15:8]));")
+    sources = design(top, wrap=wrap)
+    found, _ = nets(sources, "--open", "wrap")
+    assert [line[1:] for line in found] == [["8", "u_w.u_out", "u_c"]]
+    plan, _, _ = route_to(sources, routes({"net": "v[15:8]", "via": ["u_w.u_f"]}),
+                          tmp_path / "out")
+    assert plan.routes[0].paths == {"u_c": ["u_w.u_out", "u_w.u_f", "u_c"]}
 
 
 def test_the_name_of_the_copy_is_an_error(design, tmp_path):

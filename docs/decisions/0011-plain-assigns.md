@@ -86,7 +86,8 @@ endmodule
 ### What counts as plain
 
 - **Each side is a net, a part of one with constant bounds, or a concatenation of these.**
-  Both sides have the same width.
+  Both sides have the same width. The right side can also have constants, as in
+  `assign irq = {irq_b, irq_a, 1'b0};`: they fill their bits and change nothing else.
 - **`wire [7:0] c = a;` counts too.** It means the same. `logic [7:0] c = a;` does not: it only
   sets the value that `c` starts with.
 - **Everything else is still logic,** such as `~a`, `a & b`, an `assign` with a delay, or

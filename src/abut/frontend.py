@@ -101,12 +101,57 @@ def load_design(
         return design
 
     design = build(tops[top], "", None)
+    design.other_users = _other_users(compilation, {top, *_count_instances(tops[top])})
     opened = {scope.top for scope in design.scopes()} - {design.top}
     for name in open_modules:
         if name not in opened:
             raise AbutError(f"module `{name}` cannot be opened: it has no instances in the top "
                             "module, or in another module that is opened")
     return design
+
+
+def _count_instances(top) -> Counter:
+    """How many instances of each module are anywhere under the top module."""
+    counts: Counter = Counter()
+
+    def walk(scope):
+        for member in scope:
+            if member.kind == ast.SymbolKind.Instance:
+                counts[member.definition.name] += 1
+                walk(member.body)
+            elif member.kind == ast.SymbolKind.InstanceArray:
+                for element in member.elements:
+                    counts[element.definition.name] += 1
+                    walk(element.body)
+            elif member.kind in (ast.SymbolKind.GenerateBlock,):
+                walk(member)
+            elif member.kind == ast.SymbolKind.GenerateBlockArray:
+                for entry in member.entries:
+                    walk(entry)
+
+    walk(top.body)
+    return counts
+
+
+def _other_users(compilation: ast.Compilation, used: set[str]) -> dict[str, list[str]]:
+    """The modules that each module is used by, among those that are not in `used`.
+
+    These may not be elaborated, so this reads their syntax.
+    """
+    users: dict[str, set[str]] = {}
+    for definition in compilation.getDefinitions():
+        if definition.name in used or definition.syntax is None:
+            continue
+
+        def visit(node, user=definition.name):
+            if isinstance(node, syntax.HierarchyInstantiationSyntax):
+                users.setdefault(node.type.valueText, set()).add(user)
+            skip = isinstance(node, (syntax.ExpressionSyntax, syntax.StatementSyntax,
+                                     syntax.HierarchyInstantiationSyntax))
+            return ast.VisitAction.Skip if skip else ast.VisitAction.Advance
+
+        definition.syntax.visit(visit)
+    return {module: sorted(found) for module, found in users.items()}
 
 
 class _Builder:
@@ -133,7 +178,7 @@ class _Builder:
         return self.path or "the top module"
 
     def build(self, top) -> Design:
-        counts = self._count_instances(self.root)
+        counts = _count_instances(self.root)
         # To evaluate the bounds of selects, which may use parameters.
         self._context = ast.EvalContext(ast.ASTContext(top.body, ast.LookupLocation.max))
 
@@ -224,27 +269,6 @@ class _Builder:
             copies=copies,
             path=self.path,
         )
-
-    def _count_instances(self, top) -> Counter:
-        counts: Counter = Counter()
-
-        def walk(scope):
-            for member in scope:
-                if member.kind == ast.SymbolKind.Instance:
-                    counts[member.definition.name] += 1
-                    walk(member.body)
-                elif member.kind == ast.SymbolKind.InstanceArray:
-                    for element in member.elements:
-                        counts[element.definition.name] += 1
-                        walk(element.body)
-                elif member.kind in (ast.SymbolKind.GenerateBlock,):
-                    walk(member)
-                elif member.kind == ast.SymbolKind.GenerateBlockArray:
-                    for entry in member.entries:
-                        walk(entry)
-
-        walk(top.body)
-        return counts
 
     def _generated(self, scope, inside: bool = False) -> list[str]:
         """The instances in generate blocks. A loop repeats the same text, so they count once."""
@@ -385,9 +409,12 @@ class _Builder:
 
     def _copy(self, left, right, statement, nets: dict[str, Net],
               copies: dict[str, Copy]) -> None:
-        """Record an `assign` that only gives bits another name. Any other is logic."""
+        """Record an `assign` that only gives bits another name. Any other is logic.
+
+        It can also set some of the bits to constants, which no connection is recorded for.
+        """
         def pieces(expr) -> list[tuple[str, ast.ValueExpressionBase | None, Part, int]]:
-            """The nets on one side; empty if there is anything else."""
+            """The nets on one side; empty if there is anything else but constants."""
             if isinstance(expr, ast.Symbol):  # in `wire a = b;`
                 net = nets[expr.name]
                 return [(expr.name, None, net.whole, 0)] if net.type.packed else []
@@ -399,8 +426,8 @@ class _Builder:
                 if low is None:
                     return []
                 found.append((e.symbol.name, e, part, low))
-            covered = sum(part.width for _, _, part, _ in found) == expr.type.bitWidth
-            return found if covered else []
+            covered = sum(part.width for _, _, part, _ in found) + self._constant_bits(expr)
+            return found if covered == expr.type.bitWidth else []
 
         sources, targets = pieces(right), pieces(left)
         # A delay in a net's declaration applies to every `assign` to it.
@@ -408,8 +435,10 @@ class _Builder:
             e.symbol for _, e, _, _ in targets if e is not None]
         if any(isinstance(s, ast.NetSymbol) and s.delay is not None for s in symbols):
             return
+        if not sources or not targets:
+            return
         width = sum(part.width for _, _, part, _ in targets)
-        if not sources or width != sum(part.width for _, _, part, _ in sources):
+        if width != right.type.bitWidth:
             return
         # Nets that copy each other have no source.
         reached = {name for name, *_ in targets}
@@ -472,6 +501,18 @@ class _Builder:
             yield from self._parts(expr.concat, None)
         elif found := self._part(expr):
             yield *found, low
+
+    def _constant_bits(self, expr) -> int:
+        """How many bits of a concatenation are constants."""
+        if expr.kind == ast.ExpressionKind.Conversion and (
+                expr.operand.type.bitWidth == expr.type.bitWidth):
+            return self._constant_bits(expr.operand)
+        if expr.kind != ast.ExpressionKind.Concatenation:
+            return 0
+        return sum(
+            self._constant_bits(operand)
+            or (0 if operand.eval(self._context).value is None else operand.type.bitWidth)
+            for operand in expr.operands)
 
     def _part(self, expr) -> tuple[ast.ValueExpressionBase, Part] | None:
         """The net and bits that a name with constant selects refers to."""

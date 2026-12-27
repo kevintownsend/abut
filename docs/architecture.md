@@ -140,7 +140,8 @@ An `assign` that only gives bits another name, such as `assign c_in[7:0] = a_dat
 end a net ([decision 0011](decisions/0011-plain-assigns.md)).
 
 - The frontend records it as a `Copy`, with a connection on the net it reads and one on each
-  net it drives. Anything else is logic: operators, delays, constants, or sides with
+  net it drives. Constants can fill other bits, as in `assign irq = {irq_b, irq_a, 1'b0};`.
+  Anything else is logic: operators, delays, or sides with
   different widths.
 - The route uses the driver's name for the net. The rewriter changes only what the `assign`
   reads, to `a_data__ft_u_b`.
@@ -199,6 +200,9 @@ layout = "shared"    # one module for all instances
   instances read the net, give it another name in the others.
 - Copies follow the original module in the same file. Verilator's `-Wall` reports
   them (`DECLFILENAME`), and the open outputs (`PINCONNECTEMPTY`).
+- If a module that gets feedthroughs is also used by a module outside the top module's
+  hierarchy, such as another chip in the same sources, `abut` warns: the new ports are
+  unconnected there. `layout = "unique"` makes a copy, also for a single instance.
 - `abut plan` reports the layouts of each module and what each instance leaves unused.
 
 [examples/tile_row](../examples/tile_row/routes.toml) is a row of four tiles that
