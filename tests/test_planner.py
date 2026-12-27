@@ -118,8 +118,10 @@ def test_design_errors_are_reported(write_sv):
 
 # Reads and drivers that are not ports of the top module's direct children.
 OTHER_READS = [
-    "assign x = n;",
-    "wire y = n;",
+    "assign x = ~n;",
+    "wire y = ~n;",
+    "assign #1 x = n;",
+    "assign x = n;\n always_comb v[0] = x;",
     "always_comb x = n;",
     "if (1) begin : g\n sink u_g (.i(n)); end",
     "for (genvar i = 0; i < 2; i++) begin : g\n sink u_g (.i(n)); end",
@@ -157,13 +159,13 @@ def test_reads_abut_cannot_reroute(write_sv, extra):
 
 
 def test_only_unreachable_sinks(write_sv):
-    top = top_with("assign x = n;").replace("sink   u_t (.i(n));", "")
+    top = top_with("assign x = ~n;").replace("sink   u_t (.i(n));", "")
     sources = write_sv(top=top, source=SOURCE, empty=EMPTY)
     plan_error(sources, {"net": "n", "via": ["u_f"]}, match="no sinks to route to: it is read at")
 
 
 @pytest.mark.parametrize("extra", [
-    "assign n = x;",
+    "assign n = ~x;",
     "assign {x, n} = 2'b0;",
     "if (1) begin : g source u_g (.o(n)); end",
 ])

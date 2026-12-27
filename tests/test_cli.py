@@ -113,7 +113,7 @@ def test_unedited_macros_are_kept(tmp_path, write_sv, routes_file):
 
 
 def test_reads_left_on_the_original_net_are_reported(tmp_path, write_sv, capsys):
-    top = TOP.replace("endmodule", "    wire x = n;\nendmodule")
+    top = TOP.replace("endmodule", "    wire x = ~n;\nendmodule")
     sources = write_sv(top=top, source=SOURCE, sink=SINK, empty=EMPTY)
     path = tmp_path / "routes.toml"
     path.write_text('top = "top"\n[[route]]\nnet = "n"\nvia = ["u_f"]\nto = ["u_t"]\n')

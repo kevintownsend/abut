@@ -163,7 +163,8 @@ instance is named after its path: `left__u_c0__u_l`.
 - **A net that enters or leaves a wrapper more than once.**
 - **Wrappers in generate blocks or instance arrays,** as for blocks today.
 - **Logic in a wrapper that joins its ports to its blocks,** including `assign`. It stays on
-  the original net, as in the top module.
+  the original net, as in the top module. [Decision 0011](0011-plain-assigns.md) later
+  added plain assigns.
 
 ### Order of work
 

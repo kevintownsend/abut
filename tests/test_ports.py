@@ -271,7 +271,7 @@ def test_parts_of_ports_are_listed(design, capsys):
 def test_input_that_logic_reads_is_noted_with_ports(design, capsys):
     top = """module top (input logic [7:0] a, output logic [7:0] y);
     logic [7:0] b;
-    assign b = a;
+    assign b = ~a;
     inner u_in (.i(b), .o(y));
 endmodule
 """

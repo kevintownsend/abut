@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .errors import AbutError
+from .hierarchy import is_port
 from .model import Design, ModuleDef, Span
 from .planner import Layout, Plan, feedthrough_ports, logic
 
@@ -103,7 +104,10 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
         conn = rc.connection
         if not rc.moves:
             continue  # it is already connected to this net
-        file = _editable(conn.expr.file, f"the connection to {conn.instance}.{conn.port}")
+        what = f"the connection to {conn.instance}.{conn.port}"
+        if is_port(conn.instance):
+            what = f"the {conn.instance[1:-1]}"
+        file = _editable(conn.expr.file, what)
         edits[file].append(Edit(conn.expr.start, conn.expr.end, conn.template.format(rc.new_net)))
 
     return {f: _apply(f, sources[f], edits.get(f, [])).decode() for f in design.files}
@@ -112,7 +116,12 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
 def _declaration_edits(design: Design, plan: Plan, file: Path, text: bytes) -> list[Edit]:
     """Declare the new nets, each with the type of the net it continues."""
     places: dict[int, list[str]] = defaultdict(list)
-    for net in plan.new_nets:
+    before_assign: set[int] = set()  # in ascending order below, so that these share a block
+    first_use = {n.name: min((design.copies[r.connection.instance].start for r in plan.reconnects
+                              if r.scope == design.path and r.new_net == n.name
+                              and r.connection.instance in design.copies), default=len(text))
+                 for n in plan.new_nets if n.scope == design.path}
+    for net in sorted(plan.new_nets, key=lambda n: first_use.get(n.name, len(text))):
         if net.scope != design.path:
             continue
         original, declaration = net.original, net.declaration
@@ -122,9 +131,17 @@ def _declaration_edits(design: Design, plan: Plan, file: Path, text: bytes) -> l
                 "be repeated; declare it outside macros and included files, with a typedef for "
                 "any enum"
             )
-        # Normally before the first instance, but not before what the type may depend on.
+        # Normally before the first instance, or before an earlier `assign` that uses it, but
+        # not before what the type may depend on.
         after = declaration.span.file == file and declaration.span.start > design.decl_insert
         at = _after_line_comment(text, declaration.span.end) if after else design.decl_insert
+        use = first_use[net.name]
+        if use < at:
+            line = text.rfind(b"\n", 0, use) + 1
+            declared = declaration.span.end if declaration.span.file == file else 0
+            at = min((p for p in before_assign if p >= declared),
+                     default=line if line >= declared else use)
+            before_assign.add(at)
         places[at].append(f"{declaration.type} {net.name}{declaration.dimensions};")
         for ft in plan.feedthroughs:
             inst = design.instances.get(ft.instance)
@@ -141,6 +158,10 @@ def _declaration_edits(design: Design, plan: Plan, file: Path, text: bytes) -> l
         lines = [f"{indent}// abut: nets driven by feedthroughs"]
         lines += [f"{indent}{d}" for d in declarations]
         block = "\n".join(lines)
+        if at in before_assign:
+            starts_line = at == 0 or text[at - 1 : at] == b"\n"
+            result.append(Edit(at, at, f"{block}\n" if starts_line else f"\n{block}\n"))
+            continue
         result.append(Edit(at, at, f"{block}\n\n" if at == design.decl_insert else f"\n{block}"))
     return result
 

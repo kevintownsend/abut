@@ -10,7 +10,19 @@ from dataclasses import dataclass, field, replace
 from typing import NoReturn
 
 from .errors import AbutError
-from .hierarchy import FlatConnection, flatten, inside, outer_connections
+from .hierarchy import (
+    FlatConnection,
+    Reader,
+    copy_source,
+    flatten,
+    inside,
+    is_port,
+    origins,
+    outer_connections,
+    port_name,
+    readers,
+    sources,
+)
 from .model import NEW_OUTPUT, PORT, Connection, Declaration, Design, Direction, Net, Span
 from .parts import NetType, Part, identifier, parse_part
 from .routes import Group, ModuleChoice, Route, RouteSpec
@@ -65,31 +77,23 @@ def find_signal(design: Design, text: str) -> tuple[Design, Signal]:
         if path not in scope.wrappers:
             raise AbutError(f"net `{text}`: {path} is not opened")
         scope, rest = scope.wrappers[path], others
-    if scope is design:
-        return design, _find_in(design, text)
     try:
         signal = _find_in(scope, rest)
     except AbutError:
+        if scope is design:
+            raise
         raise AbutError(f"net `{text}`: {scope.path} has no net or part `{rest}`") from None
-    if outer_connections(scope, signal.net):
-        assert scope.parent is not None
-        names = _outer_names(scope, signal.net)
-        raise AbutError(
-            f"net `{text}` goes through a port of {scope.path}; a route has to use the name it "
-            f"has outside, {' or '.join(f'`{n}`' for n in names)}"
-        )
+    found = origins(scope, signal.net, signal.part)
+    if [(o.scope.path, o.net.name, o.part) for o in found] != [
+            (scope.path, signal.net.name, signal.part)]:
+        names = " or ".join(dict.fromkeys(
+            f"`{o.scope.qualified(str(signal_of(o.net, o.part) or o.net.name))}`" for o in found))
+        if any(o.scope is not scope for o in found):
+            raise AbutError(f"net `{text}` goes through a port of {scope.path}; a route has to "
+                            f"use the name it has outside, {names}")
+        raise AbutError(f"net `{text}` is a copy that an `assign` makes; a route has to use the "
+                        f"name at the driver, {names}")
     return scope, signal
-
-
-def _outer_names(scope: Design, net: Net) -> list[str]:
-    """What a net is called where it is highest."""
-    outer = outer_connections(scope, net)
-    if not outer or scope.parent is None:
-        return [scope.qualified(net.name)]
-    return list(dict.fromkeys(
-        name for n in scope.parent.nets.values() if any(c in outer for c in n.connections)
-        for name in _outer_names(scope.parent, n)
-    ))
 
 
 def _find_in(design: Design, text: str) -> Signal:
@@ -166,6 +170,7 @@ class Reconnect:
     port itself has one of these for each part that is routed to it, but does not move.
     """
 
+    scope: str  # the path of the module it is in
     connection: Connection
     part: Part  # the bits of the net that move
     new_net: str  # or the net it already has, if `moves` is false
@@ -227,6 +232,10 @@ class Plan:
         return [Journey(Part(j.part.low + sink.shift, j.part.width), j.via, j.cycles)
                 for j in self._journeys(sink.scope, net, sink.source, local)]
 
+    def journeys_in(self, scope: Design, net: Net, sink: Connection) -> list[Journey]:
+        """The same for a connection in one of the modules, with the bits of its own net."""
+        return self._journeys(scope, net, sink, sink.part)
+
     def _journeys(self, scope: Design, net: Net, sink: Connection, part: Part) -> list[Journey]:
         """The same in one module, for one of its nets, back to a driver in any module."""
         found = []
@@ -269,6 +278,11 @@ class Plan:
                             for j in self._journeys(scope.parent, n, c,
                                                     Part(bits.low + shift, bits.width))
                         ]
+        elif source := copy_source(scope, driver, part):
+            shift = part.low - source[1].low
+            assign = scope.copies[driver.instance].source
+            found = [Journey(Part(j.part.low + shift, j.part.width), j.via, j.cycles)
+                     for j in self._journeys(scope, source[0], assign, source[1])]
         elif into := inside(scope, driver, part):
             shift = part.low - into.part.low
             port = next(c for c in into.net.connections if c.instance == PORT)
@@ -319,7 +333,7 @@ def plan_feedthroughs(design: Design, spec: RouteSpec) -> Plan:
     for layout in plan.layouts:
         _check_in_place(flat, layout)
         _check_wrappers(design, layout, plan)
-    plan.warnings = _skewed_parts(flat, plan)
+    plan.warnings = _skewed_parts(design, flat, plan)
     return plan
 
 
@@ -348,7 +362,7 @@ def _check_wrappers(design: Design, layout: Layout, plan: Plan) -> None:
         if scope.path in layout.instances and layout.is_copy:
             for inner in scope.scopes():
                 if any(f.instance in inner.instances for f in plan.feedthroughs) or any(
-                        r.connection.instance in inner.instances for r in plan.reconnects):
+                        r.scope == inner.path for r in plan.reconnects):
                     raise AbutError(
                         f"module `{layout.module}`: routes go into {scope.path}, and abut cannot "
                         "change what is inside a copy yet; leave out the [[module]] entry"
@@ -458,19 +472,33 @@ def _check_aligned(design: Design, flat: Design, names: list[str], plan: Plan) -
             )
 
 
-def _skewed_parts(design: Design, plan: Plan) -> list[str]:
+def _skewed_parts(design: Design, flat: Design, plan: Plan) -> list[str]:
     """Warn about instances that read parts of one net in different cycles."""
-    warnings = []
-    for net in design.nets.values():
+    journeys = [(net, [(s.instance, plan.journeys_to(s, s.part)) for s in net.sinks])
+                for net in flat.nets.values()]
+    # Each `assign` to a net can bring its bits from another net, with its own route.
+    for scope in design.scopes():
+        copies = {name for copy in scope.copies.values() for name, _ in copy.targets}
+        for name in sorted(copies):
+            net = scope.nets[name]
+            journeys.append((net, [
+                (scope.qualified(s.instance), plan.journeys_in(scope, net, s)) for s in net.sinks
+                if s.instance not in scope.copies and s.instance not in scope.wrappers
+                and (s.instance != PORT or not scope.path)]))
+
+    warnings: list[str] = []
+    warned = set()
+    for net, sinks in journeys:
         arrivals: dict[str, dict[str, int]] = {}  # instance -> part -> cycles
-        for sink in net.sinks:
-            parts = arrivals.setdefault(sink.instance, {})
-            for journey in plan.journeys_to(sink, sink.part):
+        for instance, found_journeys in sinks:
+            parts = arrivals.setdefault(instance, {})
+            for journey in found_journeys:
                 part = journey.part
                 bits = signal_of(net, part) or f"{net.name}, bits {part.low} to {part.end - 1}"
                 parts[str(bits)] = journey.cycles
         for instance, parts in arrivals.items():
-            if len(set(parts.values())) > 1:
+            if len(set(parts.values())) > 1 and instance not in warned:
+                warned.add(instance)
                 found = ", ".join(f"{part} after {n}" for part, n in parts.items())
                 warnings.append(
                     f"{_reader(instance)} reads parts of `{net.name}` in different cycles: {found}"
@@ -479,7 +507,9 @@ def _skewed_parts(design: Design, plan: Plan) -> list[str]:
 
 
 def _reader(instance: str) -> str:
-    return "the top module's output" if instance == PORT else instance
+    if instance == PORT:
+        return "the top module's output"
+    return f"the output {instance[6:-1]}" if is_port(instance) else instance
 
 
 def _check_in_place(design: Design, layout: Layout) -> None:
@@ -551,6 +581,7 @@ class _Tree:
     paths: dict[str, list[str]]  # sink -> blocks from the driver to the sink
     latency: dict[str, int]
     left: list[str]  # the sinks without a route, which get the net where it enters the module
+    output: str  # what stands for the output that the net leaves the module by
 
 
 class _Router:
@@ -576,10 +607,12 @@ class _Router:
 
     def route(self, scope: Design, signal: Signal, routes: list[Route]) -> None:
         self.feedthrough = identifier(signal.net.name, signal.select)
-        port = signal.net.name if any(s.instance == PORT for s in signal.sinks) else None
-        if port and any(port in (r.to or []) for r in routes) and port in scope.instances:
-            self.fail(f": `to` lists {port}, which is both an output port of the top module "
-                      "and an instance; rename one of them")
+        ports = {r.net.name: r.name for r in readers(scope, signal.net, signal.part)
+                 if is_port(r.name) and r.connection}
+        for port in ports:
+            if any(port in (r.to or []) for r in routes) and port in scope.instances:
+                self.fail(f": `to` lists {port}, which is both an output port of the top module "
+                          "and an instance; rename one of them")
         legs = []
         for r in routes:
             for name in [*r.via, *(r.to or [])]:
@@ -587,7 +620,7 @@ class _Router:
                     self.fail(f" is inside {scope.path}, and {name} is not. A route that leaves "
                               "the module of its net is not supported yet")
             # A route names the port by its own name.
-            to = [PORT if name == port else name for name in r.to or []]
+            to = [ports.get(name, name) for name in r.to or []]
             legs.append(_Leg(r, r.via, to, everything=r.to is None))
         tree = self._plan(scope, signal, legs)
         ends = [name for r in routes for name in r.to or []]
@@ -602,9 +635,10 @@ class _Router:
     def _resolve(self, scope: Design, signal: Signal, legs: list[_Leg], output: str) -> list[_Leg]:
         """List the sinks of the legs that go to all of them, and check that they can be."""
         driver = signal.drivers[0].instance
-        sinks = {s.instance for s in signal.sinks} - {driver}
-        if scope.path:
-            sinks -= {PORT, NEW_OUTPUT}  # a leg only goes there if it leaves the module
+        found = readers(scope, signal.net, signal.part)
+        sinks = {r.name for r in found if r.connection} - {driver}
+        if scope.path:  # a leg only goes to a port if it leaves the module
+            sinks = {s for s in sinks if not is_port(s)}
         reads = signal.other_reads
         places = ", ".join(reads)
         inner = "the top module" if not scope.path else scope.path
@@ -615,6 +649,9 @@ class _Router:
         if reads and to_port:
             self.fail(f" cannot be routed to {_port_text(scope)}: it is also read at {places}, "
                       "which abut cannot move to the driver's side of the feedthroughs")
+        # Logic that reads a copy stays with it, so it does not matter when the driver moves.
+        reads = list(dict.fromkeys([*reads, *(r.name for r in found if not r.connection)]))
+        places = ", ".join(reads)
         elsewhere = (f"is read at {places}, which abut cannot reroute; only port connections of "
                      f"instances directly in {inner} are supported")
         if not sinks and not scope.path:
@@ -640,7 +677,7 @@ class _Router:
 
     def _head(self, scope: Design, name: str, what: str) -> str:
         """The instance in this module that is, or contains, a block."""
-        if name in (PORT, NEW_OUTPUT):
+        if is_port(name):
             return name
         rest = name[len(scope.path) + 1:] if scope.path else name
         head = scope.qualified(rest.partition(".")[0])
@@ -745,17 +782,21 @@ class _Router:
         driver = signal.drivers[0].instance
         legs = self._resolve(scope, signal, legs, output)
         outer, inner = self._split(scope, driver, legs)
-        paths = self._paths(scope, signal, outer, inner)
+        reads = readers(scope, signal.net, signal.part)
+        paths = self._paths(scope, signal, reads, outer, inner)
+        arrivals = self._arrivals(scope, signal, reads, paths)
         for leg in inner.get(driver, []):
             if leg.via and leg.leaves:
-                self._check_exit(scope, signal, paths, leg.via[-1])
+                self._check_exit(scope, signal, reads, paths, leg.via[-1])
         if any(leg.via for leg in legs):
             _check_used_once(scope, f"net `{self.name}` is routed through {scope.path}"
                              if scope.path else "")
 
         # Blocks strictly inside a path carry the net through.
         interior = {node for path in paths.values() for node in path[1:-1]}
-        own_ports = {node: self._own_port(signal, node, node in inner)
+        # Wrappers that the net passes through by the blocks inside, not as a whole.
+        opened = {node for node, inside_legs in inner.items() if any(x.leaves for x in inside_legs)}
+        own_ports = {node: self._own_port(signal, reads, node, node in opened)
                      for node in sorted(interior)}
 
         # Merge the paths into a tree rooted at the driver, so that a block shared
@@ -777,18 +818,18 @@ class _Router:
                 if names.setdefault(node, name) != name:
                     self.fail(f": its routes use both feedthrough `{names[node]}` and `{name}` "
                               f"in {node}")
-                count = 0 if node in inner else leg.route.registers_in(node)
+                count = 0 if node in opened else leg.route.registers_in(node)
                 if registers.setdefault(node, count) != count:
                     self.fail(f": its routes ask for both {registers[node]} and {count} "
                               f"register(s) in {node}")
 
         # Plan what is inside each wrapper, to know what the net passes through there.
-        trees = {node: self._plan_inside(scope, signal, node, inner[node],
+        trees = {node: self._plan_inside(scope, signal, reads, node, inner[node],
                                          names.get(node), own_ports.get(node))
                  for node in inner}
         blocks: dict[str, tuple[str, ...]] = {node: (node,) for node in interior}
         cycles = dict(registers)
-        for node in interior & set(trees):
+        for node in interior & opened:
             exit_ = trees[node].paths[NEW_OUTPUT]
             blocks[node], cycles[node] = tuple(exit_[1:-1]), trees[node].latency[NEW_OUTPUT]
 
@@ -810,57 +851,97 @@ class _Router:
             last = parent[NEW_OUTPUT]
             new_nets.pop(last)
             leaving[last] = full[last] = end
-            self._check_end(signal, paths, last)
+            self._check_end(signal, paths, arrivals, last)
         for name in new_nets.values():
             self._declare(scope, net, name)
 
         for node in sorted(interior):
-            into = blocks[node] if node in inner else ()
+            into = blocks[node] if node in opened else ()
             self._add_feedthrough(scope, signal, node, names[node], registers[node],
                                   own_ports[node], full[parent[node]], full[node], into)
 
         if PORT in paths:
-            self._move_driver(scope, signal, paths, leaving[driver])
+            self._move_driver(scope, signal, arrivals, leaving[driver])
         self.routed.append(_Routed(self.name, scope, net, signal.part, PORT in paths))
 
         latency = {sink: sum(cycles[n] for n in path[1:-1]) for sink, path in paths.items()}
         through = {sink: [b for n in path[1:-1] for b in blocks[n]]
                    for sink, path in paths.items()}
         for sink in signal.sinks:
-            if sink.instance not in paths or sink.instance == NEW_OUTPUT:
+            end_ = arrivals.get(sink.instance)
+            if end_ is None or end_ == NEW_OUTPUT:
                 continue
-            port = f"{sink.instance}.{sink.port}"
+            is_copy = sink.instance in scope.copies
+            port = f"the {sink.instance[1:-1]}" if is_copy else f"{sink.instance}.{sink.port}"
             if sink.instance != PORT and not signal.part.covers(sink.part):
                 self.fail(f": {port} also reads other bits, as `{signal_of(net, sink.part)}`; "
                           "route all of them, or list the other sinks in `to`")
             part = sink.part.common(signal.part)
             if self.plan.reconnect_of(sink, part):
                 self.fail(f": another route already goes to {port}")
-            to_net = leaving[paths[sink.instance][-2]]
+            to_net = leaving[paths[end_][-2]]
             self.plan.reconnects.append(Reconnect(
-                sink, part, to_net, tuple(through[sink.instance]), latency[sink.instance],
+                scope.path, sink, part, to_net, tuple(through[end_]), latency[end_],
                 moves=sink.instance != PORT and to_net != net.name))
-        return self._join(signal, driver, legs, paths, through, latency, trees)
+        return self._join(reads, driver, legs, paths, through, latency, trees, output)
 
-    def _join(self, signal: Signal, driver: str, legs: list[_Leg], paths: dict[str, list[str]],
+    def _arrivals(self, scope: Design, signal: Signal, reads: list[Reader],
+                  paths: dict[str, list[str]]) -> dict[str, str]:
+        """For each connection of the net that a route goes to, by instance, a sink it serves.
+
+        An `assign` serves everything that reads its copy, so all of that has to move together.
+        """
+        found = {}
+        for sink in signal.sinks:
+            if sink.instance not in scope.copies:
+                if sink.instance in paths:
+                    found[sink.instance] = sink.instance
+                continue
+            behind = [r for r in reads if r.copy == sink.instance]
+            routed = [r.name for r in behind if r.connection and r.name in paths]
+            if not routed:
+                continue
+            found[sink.instance] = routed[0]
+            at = f"the {sink.instance[1:-1]}"
+            others = [_reader(r.name) for r in behind if not r.connection or r.name not in paths]
+            if others:
+                self.fail(f" reaches {_reader(routed[0])} through {at}, which "
+                          f"{', '.join(dict.fromkeys(others))} also gets it from; all of them "
+                          "need the same route, or a connection to the net itself")
+            for name in routed:
+                if paths[name][-2] != paths[routed[0]][-2]:
+                    self.fail(f" reaches both {_reader(routed[0])} and {_reader(name)} through "
+                              f"{at}, so they cannot take different paths; connect one of them "
+                              "to the net itself")
+            for net, part in {(r.net.name, r.part): (r.net, r.part) for r in behind}.values():
+                extra = [d.instance for d in net.drivers
+                         if d.instance not in scope.copies and d.part.overlaps(part)]
+                extra += [u.place for u in net.other_drivers if u.part.overlaps(part)]
+                if extra:
+                    self.fail(f" reaches {_reader(routed[0])} as `{net.name}`, which "
+                              f"{', '.join(extra)} also drives")
+        return found
+
+    def _join(self, reads: list[Reader], driver: str, legs: list[_Leg], paths: dict[str, list[str]],
               through: dict[str, list[str]], latency: dict[str, int],
-              trees: dict[str, _Tree]) -> _Tree:
+              trees: dict[str, _Tree], output: str) -> _Tree:
         """Put the paths in this module and in its wrappers together."""
         joined: dict[str, list[str]] = {}
         added: dict[str, int] = {}
         start, before = [driver], 0
         if driver in trees:
             tree = trees[driver]
-            start = tree.paths[PORT][:-1] if PORT in tree.paths else [tree.driver]
-            before = tree.latency.get(PORT, 0)
+            exit_ = tree.output
+            start = tree.paths[exit_][:-1] if exit_ in tree.paths else [tree.driver]
+            before = tree.latency.get(exit_, 0)
             for sink, path in tree.paths.items():
-                if sink != PORT:
+                if not is_port(sink):
                     joined[sink], added[sink] = path, tree.latency[sink]
         # The wrappers that a route goes to as a whole.
         listed = {name for leg in legs for name in leg.to
                   if not any(v.startswith(f"{name}.") for v in leg.via)}
-        left = [s.instance for s in signal.sinks
-                if s.instance not in paths and s.instance not in (PORT, NEW_OUTPUT)]
+        left = [r.name for r in reads
+                if r.connection and r.name not in paths and not is_port(r.name)]
         for sink in paths:
             path, cycles = [*start, *through[sink]], before + latency[sink]
             if sink not in trees or sink in listed:
@@ -875,13 +956,13 @@ class _Router:
                     continue
                 for end in trees[sink].left:
                     joined[end], added[end] = [*path, end], cycles
-        return _Tree(start[0], joined, added, left)
+        return _Tree(start[0], joined, added, left, output)
 
-    def _paths(self, scope: Design, signal: Signal, legs: list[_Leg],
+    def _paths(self, scope: Design, signal: Signal, reads: list[Reader], legs: list[_Leg],
                inner: dict[str, list[_Leg]]) -> dict[str, list[str]]:
         """The instances each routed sink's signal passes through, driver and sink included."""
         driver = signal.drivers[0].instance
-        sinks = {s.instance for s in signal.sinks} - {driver}
+        sinks = {r.name for r in reads if r.connection} - {driver}
         paths: dict[str, list[str]] = {}
         ends: set[str] = set()  # the sinks that a route goes to, not those it passes through
 
@@ -920,27 +1001,43 @@ class _Router:
                 add(sink, [driver, *leg.via, sink])
         return paths
 
-    def _plan_inside(self, scope: Design, signal: Signal, node: str, legs: list[_Leg],
-                     name: str | None, own_port: str | None) -> _Tree:
+    def _plan_inside(self, scope: Design, signal: Signal, reads: list[Reader], node: str,
+                     legs: list[_Leg], name: str | None, own_port: str | None) -> _Tree:
         """Plan the legs inside a wrapper, from or to the port that connects it to the net."""
         wrapper = scope.wrappers[node]
         is_driver = node == signal.drivers[0].instance
-        ends = [c for c in (signal.drivers if is_driver else signal.sinks) if c.instance == node]
+        # The connections to the wrapper, each with the bits of its net that are routed.
+        ends = [(c, signal.net, signal.part) for c in signal.drivers if c.instance == node]
+        if not is_driver:
+            ends = [(r.connection, r.net, Part(signal.part.low - r.shift, signal.part.width))
+                    for r in reads if r.name == node and r.connection]
         leaves = not is_driver and any(leg.leaves for leg in legs)
         start = None
+        exit_ = PORT if is_driver else NEW_OUTPUT
         if ends:
-            (end,) = [c for c in ends if c.port == own_port] or ends[:1]
-            if not end.part.covers(signal.part) or len(ends) > 1:
-                found = " and ".join(f"{c.port} connects to `{signal_of(signal.net, c.part)}`"
-                                     for c in ends)
+            (end, _, bits) = next((e for e in ends if e[0].port == own_port), ends[0])
+            if not end.part.covers(bits) or len(ends) > 1:
+                found = " and ".join(f"{c.port} connects to `{signal_of(n, c.part)}`"
+                                     for c, n, _ in ends)
                 self.fail(f" is routed inside {node}, so one port of {node} must connect to all "
                           f"of it, and no other, but {found}")
-            into = inside(scope, end, signal.part)
+            into = inside(scope, end, bits)
             if into is None:
                 self.fail(f" cannot be followed into {node}: it needs a port that is declared as "
                           f"a net of the same name, and connects to nets as they are, but "
                           f"{end.port} is not like that")
             net, part = into.net, into.part
+            if is_driver:
+                found_at = sources(wrapper, net, part)
+                if len(found_at) != 1:
+                    self.fail(f" is joined from several nets inside {node}; route those parts "
+                              "instead")
+                if found_at[0][0] is not net:
+                    exit_ = port_name(net.name)
+                net, part = found_at[0]
+                if any(d.instance == PORT for d in net.drivers):
+                    self.fail(f" crosses {node} from its input `{net.name}` through an `assign`; "
+                              "a route cannot go inside there yet")
         else:
             assert name is not None  # a wrapper that does not read the net is on the way
             start, _ = feedthrough_ports(name)
@@ -959,7 +1056,7 @@ class _Router:
         reason = unroutable_reason(inner)
         if reason:
             self.fail(f" cannot be routed inside {node}: there it is `{inner}`, which {reason}")
-        return self._plan(wrapper, inner, legs, PORT if is_driver else NEW_OUTPUT, start, output)
+        return self._plan(wrapper, inner, legs, exit_, start, output)
 
     def _new_net(self, wrapper: Design, name: str, width: int) -> Net:
         """The net of a wrapper's new input, which nothing in the wrapper reads yet."""
@@ -968,26 +1065,28 @@ class _Router:
         return Net(f"ft_{name}", type_, Declaration(logic(width).strip(), "", nowhere), [
             Connection(PORT, f"ft_{name}_in", Direction.OUT, width, Part(0, width), nowhere)])
 
-    def _check_exit(self, scope: Design, signal: Signal, paths: dict[str, list[str]],
-                    last: str) -> None:
+    def _check_exit(self, scope: Design, signal: Signal, reads: list[Reader],
+                    paths: dict[str, list[str]], last: str) -> None:
         """If the driver's wrapper is left after another block, that is so for every sink."""
         driver = signal.drivers[0].instance
-        missed = [f"the output of {scope.path}" if s.instance == PORT and scope.path
-                  else _reader(s.instance) for s in signal.sinks
-                  if s.instance != driver and s.instance not in paths]
+        missed = [f"the output of {scope.path}" if is_port(r.name) and scope.path
+                  else _reader(r.name) for r in reads
+                  if r.name != driver and r.name not in paths]
         missed += signal.other_reads
         if missed:
             self.fail(f" would leave {driver} after {last}, also on the way to "
                       f"{', '.join(dict.fromkeys(missed))}, which no route through {last} goes to")
 
-    def _check_end(self, signal: Signal, paths: dict[str, list[str]], last: str) -> None:
+    def _check_end(self, signal: Signal, paths: dict[str, list[str]], arrivals: dict[str, str],
+                   last: str) -> None:
         """The new output is a plain vector with only the routed bits."""
         for sink in signal.sinks:
-            path = paths.get(sink.instance, [])
+            path = paths.get(arrivals.get(sink.instance, ""), [])
             if len(path) > 1 and path[-2] == last and sink.instance != NEW_OUTPUT and (
                     sink.part != signal.net.whole):
+                name = sink.instance.strip("()")
                 self.fail(f" leaves the module of {last} right after {last}, and "
-                          f"{sink.instance} reads a part of it there; this is not supported yet")
+                          f"{name} reads a part of it there; this is not supported yet")
 
     def _declare(self, scope: Design, net: Net, name: str) -> None:
         if name in scope.nets:
@@ -996,18 +1095,19 @@ class _Router:
         if new not in self.plan.new_nets:
             self.plan.new_nets.append(new)
 
-    def _own_port(self, signal: Signal, instance: str, entered: bool) -> str | None:
+    def _own_port(self, signal: Signal, reads: list[Reader], instance: str,
+                  entered: bool) -> str | None:
         """The port by which a block reads a net that it passes on, or None if it does not."""
-        ports = [s for s in signal.sinks if s.instance == instance]
-        for c in ports:
+        ports = [(r.connection, r) for r in reads if r.name == instance and r.connection]
+        for c, r in ports:
+            bits = Part(signal.part.low - r.shift, signal.part.width)
             # Not a concatenation, nor a net of another width. A route into a wrapper can
             # take what it needs from the port.
-            if (c.part == signal.part and c.width == c.part.width) or (
-                    entered and c.part.covers(signal.part)):
+            if (c.part == bits and c.width == bits.width) or (entered and c.part.covers(bits)):
                 return c.port
         if ports:
             found = " and ".join(f"the {c.width}-bit port {c.port} reads "
-                                 f"`{signal_of(signal.net, c.part)}`" for c in ports)
+                                 f"`{signal_of(r.net, c.part)}`" for c, r in ports)
             self.fail(f" passes through {instance}, which also reads it. To pass it on, one "
                       f"port of {instance} must connect to exactly `{signal}`, but {found}")
         return None
@@ -1076,11 +1176,11 @@ class _Router:
             inside=into,
         ))
 
-    def _move_driver(self, scope: Design, signal: Signal, paths: dict[str, list[str]],
+    def _move_driver(self, scope: Design, signal: Signal, arrivals: dict[str, str],
                      new_net: str) -> None:
         """Move the driver of an output port, and the sinks without a route, to a new net."""
         (driver,) = signal.drivers
-        staying = [s for s in signal.sinks if s.instance not in paths]
+        staying = [s for s in signal.sinks if s.instance not in arrivals]
         for connection in [driver, *staying]:
             if not signal.part.covers(connection.part):
                 self.fail(
@@ -1089,7 +1189,8 @@ class _Router:
                     f"{_port_text(scope)} moves this connection to another net, so it must have "
                     "all of its bits"
                 )
-            self.plan.reconnects.append(Reconnect(connection, connection.part, new_net, (), 0))
+            self.plan.reconnects.append(
+                Reconnect(scope.path, connection, connection.part, new_net, (), 0))
 
     def _clock_net(self, scope: Design, instance: str, layout: Layout) -> str:
         """The net, or the bit of one, that clocks the registers in an instance."""
@@ -1110,15 +1211,8 @@ class _Router:
 
 def _outermost(scope: Design, net: Net, part: Part) -> str:
     """What the routes file calls a part of a net."""
-    for outer in outer_connections(scope, net):
-        assert outer.port_low is not None and scope.parent is not None
-        shift = outer.part.low - outer.port_low
-        above = Part(part.low + shift, part.width)
-        if outer.part.covers(above):
-            holder = next(n for n in scope.parent.nets.values()
-                          if any(c is outer for c in n.connections))
-            return _outermost(scope.parent, holder, above)
-    return scope.qualified(str(signal_of(net, part)))
+    found = origins(scope, net, part)[0]
+    return found.scope.qualified(str(signal_of(found.net, found.part)))
 
 
 def _described(own_port: str | None) -> str:

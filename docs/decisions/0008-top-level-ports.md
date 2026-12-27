@@ -112,6 +112,8 @@ mon u_mon (.stat(stat_o__ft_u_inner), .any(any));
   to the port directly.
 - **An input that goes straight to an output,** with no block at either end.
 
+[Decision 0011](0011-plain-assigns.md) later added both for a plain `assign`.
+
 ### Order of work
 
 Each step is useful without the next:

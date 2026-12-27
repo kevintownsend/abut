@@ -8,7 +8,7 @@ from abut.cli import main
 from abut.errors import AbutError
 from abut.frontend import load_design
 from abut.hierarchy import flatten
-from conftest import REPO, route_to, routes
+from conftest import EMPTY, REPO, SINK, SOURCE, route_to, routes
 
 LEAVES = """
 module src (input logic clk, output logic [7:0] o, output logic [7:0] c);
@@ -176,6 +176,25 @@ module wrap (input logic clk, input logic [15:0] both, input logic [7:0] low);
 endmodule
 """
 SNK2 = "module snk2 (input logic [7:0] i, input logic [7:0] j);\nendmodule\n"
+
+
+def test_through_a_whole_wrapper_and_to_a_block_in_it(write_sv, tmp_path):
+    top = """module top ();
+    logic n;
+    source u_s (.o(n));
+    empty  u_f ();
+    wrap   u_w (.i(n));
+    sink   u_t (.i(n));
+endmodule
+"""
+    wrap = "module wrap (input logic i);\n    sink u_a (.i(i));\nendmodule\n"
+    sources = write_sv(top=top, wrap=wrap, source=SOURCE, sink=SINK, empty=EMPTY)
+    plan, _, _ = route_to(sources, routes(
+        {"net": "n", "via": ["u_f"], "to": ["u_w.u_a"]},
+        {"net": "n", "via": ["u_f", "u_w"], "to": ["u_t"]}), tmp_path / "out")
+    (route,) = plan.routes
+    assert route.paths == {"u_w.u_a": ["u_s", "u_f", "u_w.u_a"],
+                           "u_t": ["u_s", "u_f", "u_w", "u_t"]}
 
 
 def test_parts_and_concatenations_at_a_wrapper(write_sv, tmp_path):

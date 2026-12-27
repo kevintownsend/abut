@@ -102,9 +102,11 @@ If a module in the list is only a wrapper around blocks that you place separatel
 with `--open`, such as `--open cluster`. The list then has the blocks inside it, such as
 `u_cl.u_l`. With a routes file, wrappers that a route goes into are opened too.
 
-`abut` also does not follow a net through logic in the top module, not even a plain
-`assign b = a;`, which some tools that generate top modules write. It says so below the
-list:
+A plain `assign b = a;`, which some tools that generate top modules write, only gives a net
+a second name. `abut` follows it, and lists the connection under the driver's name, `a`.
+
+It does not follow a net through any other logic in the top module, such as
+`assign b = ~a;`. It says so below the list:
 
 ```text
 note: a from u_a goes to logic or a generate block at top.sv:5; blocks it reaches from there are not listed
@@ -196,6 +198,23 @@ with the RTL.
   via = ["u_edge"]
   to = ["stat_o"]
   ```
+
+- **Nets joined by an `assign`** use the name at the driver, which is also the one in
+  `abut nets`. `to` still lists blocks and output ports:
+
+  ```toml
+  [[route]]
+  net = "a_data"       # with `assign c_in[7:0] = a_data;`, on to the block that reads c_in
+  via = ["u_b"]
+
+  [[route]]
+  net = "c_y"          # with `assign y = c_y;`
+  via = ["u_d"]
+  to = ["y"]
+  ```
+
+  All blocks that read the net through the same `assign` need the same route. If they need
+  different ones, connect them to the net itself.
 
 - **Blocks on the way can use the net too,** such as an enable for a row of blocks. Each one
   gets an output that continues its own port, and reads the net where the route arrives.

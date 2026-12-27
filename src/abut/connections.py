@@ -101,7 +101,11 @@ def _pairs(design: Design, ports: bool) -> Iterator[tuple[Signal, Connection, Co
             for sink in net.sinks:
                 if PORT in (driver.instance, sink.instance) and not ports:
                     continue
-                if sink.instance == driver.instance or not sink.part.overlaps(driver.part):
+                # Only an `assign` joins two ports of the top module.
+                both_ports = driver.instance == PORT and sink.port != driver.port
+                if sink.instance == driver.instance and not both_ports:
+                    continue
+                if not sink.part.overlaps(driver.part):
                     continue
                 # Bits that no single select has are listed as the sink reads them.
                 signal = signal_of(net, driver.part.common(sink.part)) or signal_of(net, sink.part)

@@ -16,6 +16,7 @@ from .errors import AbutError
 from .model import (
     PORT,
     Connection,
+    Copy,
     Declaration,
     Design,
     Direction,
@@ -142,6 +143,7 @@ class _Builder:
         instances: dict[str, Instance] = {}
         modules: dict[str, ModuleDef] = {}
         first_instance = None  # location of the first instance statement
+        assigns = []  # the two sides and the syntax of each `assign` and `wire a = b;`
 
         for member in top.body:
             if member.kind == ast.SymbolKind.InstanceArray:
@@ -164,6 +166,13 @@ class _Builder:
                         part=net.whole,
                         expr=net.declaration.span,
                     ))
+                if member.kind == ast.SymbolKind.Net and member.initializer is not None:
+                    assigns.append((member, member.initializer, member.syntax))
+                continue
+            if member.kind == ast.SymbolKind.ContinuousAssign:
+                if member.delay is None and member.assignment.kind == ast.ExpressionKind.Assignment:
+                    assigns.append((member.assignment.left, member.assignment.right,
+                                    member.syntax))
                 continue
             if member.kind != ast.SymbolKind.Instance:
                 continue
@@ -182,6 +191,9 @@ class _Builder:
             for pc in member.portConnections:
                 self._connection(member, pc, nets)
 
+        copies: dict[str, Copy] = {}
+        for left, right, statement in assigns:
+            self._copy(left, right, statement, nets, copies)
         self._other_uses(nets)
 
         if first_instance is None:
@@ -209,6 +221,7 @@ class _Builder:
             files=self.files,
             definitions={d.name for d in self.compilation.getDefinitions()},
             generated=self._generated(top.body),
+            copies=copies,
             path=self.path,
         )
 
@@ -369,6 +382,71 @@ class _Builder:
                     port_low=low if simple else None,
                 )
             )
+
+    def _copy(self, left, right, statement, nets: dict[str, Net],
+              copies: dict[str, Copy]) -> None:
+        """Record an `assign` that only gives bits another name. Any other is logic."""
+        def pieces(expr) -> list[tuple[str, ast.ValueExpressionBase | None, Part, int]]:
+            """The nets on one side; empty if there is anything else."""
+            if isinstance(expr, ast.Symbol):  # in `wire a = b;`
+                net = nets[expr.name]
+                return [(expr.name, None, net.whole, 0)] if net.type.packed else []
+            if not expr.type.isIntegral:
+                return []
+            found: list[tuple[str, ast.ValueExpressionBase | None, Part, int]] = []
+            assert isinstance(expr, ast.Expression)
+            for e, part, low in self._parts(expr):
+                if low is None:
+                    return []
+                found.append((e.symbol.name, e, part, low))
+            covered = sum(part.width for _, _, part, _ in found) == expr.type.bitWidth
+            return found if covered else []
+
+        sources, targets = pieces(right), pieces(left)
+        # A delay in a net's declaration applies to every `assign` to it.
+        symbols = [left] if isinstance(left, ast.Symbol) else [
+            e.symbol for _, e, _, _ in targets if e is not None]
+        if any(isinstance(s, ast.NetSymbol) and s.delay is not None for s in symbols):
+            return
+        width = sum(part.width for _, _, part, _ in targets)
+        if not sources or width != sum(part.width for _, _, part, _ in sources):
+            return
+        # Nets that copy each other have no source.
+        reached = {name for name, *_ in targets}
+        while more := {name for copy in copies.values() for name, _ in copy.targets
+                       if copy.source.port in reached} - reached:
+            reached |= more
+        if any(name in reached for name, *_ in sources):
+            return
+
+        place = self._place(statement.sourceRange.start)
+        whole = statement  # one statement can have several, as in `assign a = b, c = d;`
+        while not isinstance(whole, (syntax.ContinuousAssignSyntax, syntax.NetDeclarationSyntax)):
+            whole = whole.parent
+        for source, expr, part, low in sources:
+            assert expr is not None
+            name = f"(assign at {place})"
+            count = 1
+            while name in copies:
+                count += 1
+                name = f"(assign at {place}, net {count})"
+            span = expr.sourceRange
+            edit = Span(self._file(span.start, span.end), span.start.offset, span.end.offset)
+            copy = Copy(name, Connection(name, source, Direction.IN, part.width, part, edit), [],
+                        whole.sourceRange.start.offset)
+            nets[source].connections.append(copy.source)
+            self._connected.add(_key(expr))
+            for target, _, to, at in targets:
+                here, there = Part(low, part.width), Part(at, to.width)
+                if here.overlaps(there):
+                    common = here.common(there)
+                    driven = Part(to.low + common.low - at, common.width)
+                    connection = Connection(name, target, Direction.OUT, common.width, driven,
+                                            edit, port_low=common.low - low)
+                    copy.targets.append((target, connection))
+                    nets[target].connections.append(connection)
+            copies[name] = copy
+        self._connected.update(_key(e) for _, e, _, _ in targets if e is not None)
 
     def _is_net(self, expr) -> bool:
         return self._symbols.get(expr.symbol.name) is expr.symbol
