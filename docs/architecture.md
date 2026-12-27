@@ -116,6 +116,24 @@ via = ["u_b"]
 `parts.py` compares parts by their bits, so `bus[W-1:0]` in the RTL matches `bus[7:0]` in
 the routes file when `W` is 8.
 
+## Enums
+
+Feedthrough ports are plain vectors, whatever the type of the net. SystemVerilog converts an
+enum to a vector by itself, but not back. So where a feedthrough drives an enum, the rewriter
+puts the net in a concatenation, which takes plain bits:
+
+```systemverilog
+p::state_t state__ft_u_b;
+
+b u_b (.ft_state_in(state), .ft_state_out({state__ft_u_b}), ...);
+d u_d (.state(state__ft_u_b), ...);
+```
+
+- The new net is still an enum, so the blocks that read it connect as before. This needs no
+  type name, and also works for an enum field: `{req__ft_u_b.state}`.
+- Inside a wrapper, a block can read a net where it leaves by the wrapper's new output, which
+  is a plain vector. Only there the rewriter writes a cast: `.state(p::state_t'(ft_state_out))`.
+
 ## Top-level ports
 
 A route can start at an input port of the top module or end at an output port
@@ -225,10 +243,10 @@ Each of these stops with an error that names the limit, not wrong output.
 - All bits of a route must come from one port, and each sink's connection must read only
   bits of the route. A bus that two blocks drive cannot be routed to a sink that reads all
   of it as `.p(bus)`; connect it as `.p({bus[15:8], bus[7:0]})` to route each half.
-- What is routed must have a packed type, such as a vector or a packed struct. Enums (except
-  inside a packed struct), whole unpacked structs and arrays, and `real` are rejected.
+- What is routed must have a packed type, such as a vector, an enum or a packed struct. Whole
+  unpacked structs and arrays, and `real`, are rejected.
 - `abut` must be able to repeat a routed net's declaration. It cannot if a struct is
-  declared by a macro, or if an `enum` is written in place.
+  declared by a macro, or if an `enum` is written in place instead of with a `typedef`.
 - A module that needs a feedthrough must have an ANSI port list.
 - Instances that get different copies of a module must be declared in separate
   statements, not `tile u_t0 (...), u_t1 (...);`.

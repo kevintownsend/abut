@@ -40,8 +40,7 @@ What `abut` and abutment need from the top module:
   They cannot be in a generate loop or an instance array.
 - **Named connections to nets, parts of nets or constants,** such as `.from_a(a_to_d)`,
   `.i(bus[7:0])` or `.i({a, b})`. Interfaces are rejected.
-- **Packed types on the nets you route:** vectors or packed structs, not enums (except
-  inside a packed struct) or unpacked types.
+- **Packed types on the nets you route:** vectors, enums or packed structs, not unpacked types.
 - **No logic that uses nets between blocks,** also not in a connection such as
   `.i(a & b)`. With abutted blocks there is no place for it, so move it into a block.
   `abut` accepts such logic, but leaves it on the original net.

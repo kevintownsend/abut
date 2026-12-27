@@ -109,7 +109,8 @@ as `.p(bus)` cannot be rerouted, but `.p({bus[15:8], bus[7:0]})` can.
   the bits: a block can read `bus[15:8]` and pass on `bus[7:0]`.
 - **Unpacked arrays and structs** still cannot be routed whole, but an element or field
   with a packed type can: `mem[1]`.
-- **Enum fields** cannot be routed by themselves, only as part of a packed struct.
+- **Enum fields** could not be routed by themselves at first, only as part of a packed struct.
+  They can [now](../architecture.md#enums).
 
 ### Parts that arrive in different cycles
 

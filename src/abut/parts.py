@@ -48,6 +48,7 @@ class NetType:
     bounds: tuple[int, int] | None = None  # [left:right] of an array or a vector
     element: NetType | None = None
     fields: tuple[tuple[str, int, NetType], ...] = ()  # name, lowest bit, type
+    is_enum: bool = False  # plain bits do not convert to an enum by themselves
 
     def locate(self, steps: list[Step]) -> Part | None:
         """The bits that a select refers to, or None if there is no such part."""

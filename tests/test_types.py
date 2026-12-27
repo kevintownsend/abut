@@ -49,6 +49,8 @@ ROUTE = routes({"net": "n", "via": ["u_f"]})
     ("bit [3:0]", 4),
     ("int", 32),
     ("p::state_t [1:0]", 4),
+    ("p::state_t", 2),
+    ("p::alias_t", 2),
 ])
 def test_packed_types(design, tmp_path, type_, width):
     file, out = tmp_path / "routes.toml", tmp_path / "out"
@@ -63,8 +65,6 @@ def test_packed_types(design, tmp_path, type_, width):
 
 
 REJECTED = [
-    ("p::state_t", "", "it is an enum"),
-    ("p::alias_t", "", "it is an enum"),
     ("p::unpacked_t", "", "it is an unpacked struct"),
     ("logic [7:0]", " [2]", "it is an unpacked array"),
     ("p::state_t", " [2]", "it is an unpacked array"),
@@ -81,7 +81,7 @@ def test_other_types_are_rejected(design, tmp_path, type_, dims, message):
     assert not (tmp_path / "out").exists()
 
 
-@pytest.mark.parametrize(("type_", "dims"), [("p::state_t", ""), ("p::unpacked_t", "")])
+@pytest.mark.parametrize(("type_", "dims"), [("p::unpacked_t", ""), ("string", "")])
 def test_other_types_can_stay_unrouted(design, tmp_path, type_, dims):
     route_to(design(type_, dims), routes(), tmp_path / "out")
 

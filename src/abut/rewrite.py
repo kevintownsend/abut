@@ -93,7 +93,10 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
                 ft = used.get((name, feedthrough))
                 if layout.own_ports[feedthrough] is None:
                     conns.append(f".{in_port}({ft.in_net if ft else "'0"})")
-                conns.append(f".{out_port}({ft.out_net if ft else ''})")
+                out_net = ft.out_net if ft else ""
+                if ft and ft.to_enum:  # a concatenation takes plain bits, and needs no type name
+                    out_net = f"{{{out_net}}}"
+                conns.append(f".{out_port}({out_net})")
             sep = ", " if inst.has_connections else ""
             file = _editable(inst.file, f"instance {name}")
             edits[file].append(Edit(inst.close_paren, inst.close_paren, sep + ", ".join(conns)))
@@ -108,7 +111,13 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
         if is_port(conn.instance):
             what = f"the {conn.instance[1:-1]}"
         file = _editable(conn.expr.file, what)
-        edits[file].append(Edit(conn.expr.start, conn.expr.end, conn.template.format(rc.new_net)))
+        new_net = rc.new_net
+        # A select of a cast is not allowed, but a select of plain bits needs no cast.
+        if rc.enum and not sources[file][conn.expr.end :].lstrip().startswith(b"["):
+            if rc.enum.type is None:
+                raise _cannot_repeat(f"{what} needs a cast to the type of the net it reads")
+            new_net = f"{rc.enum.type}'({new_net})"
+        edits[file].append(Edit(conn.expr.start, conn.expr.end, conn.template.format(new_net)))
 
     return {f: _apply(f, sources[f], edits.get(f, [])).decode() for f in design.files}
 
@@ -126,11 +135,7 @@ def _declaration_edits(design: Design, plan: Plan, file: Path, text: bytes) -> l
             continue
         original, declaration = net.original, net.declaration
         if declaration.type is None:
-            raise AbutError(
-                f"net `{original}` needs another net of the same type, but its declaration cannot "
-                "be repeated; declare it outside macros and included files, with a typedef for "
-                "any enum"
-            )
+            raise _cannot_repeat(f"net `{original}` needs another net of the same type")
         # Normally before the first instance, or before an earlier `assign` that uses it, but
         # not before what the type may depend on.
         after = declaration.span.file == file and declaration.span.start > design.decl_insert
@@ -245,6 +250,13 @@ def _after_line_comment(text: bytes, offset: int) -> int:
     end = len(text) if end < 0 else end
     rest = text[offset:end].strip()
     return end if rest.startswith(b"//") else offset
+
+
+def _cannot_repeat(need: str) -> AbutError:
+    return AbutError(
+        f"{need}, but its declaration cannot be repeated; declare it outside macros and included "
+        "files, with a typedef for any enum"
+    )
 
 
 def _editable(file: Path | None, what: str) -> Path:

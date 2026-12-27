@@ -269,9 +269,10 @@ def test_enum_field(design, tmp_path):
     a u_a (.i(req.state));
     """
     sources = design(body, s="output p::req_t o", a="input p::state_t i")
-    error(sources, routes({"net": "req.state", "via": ["u_f"]}), tmp_path, "is an enum")
-    _, written, _ = route_to(sources, routes({"net": "req", "via": ["u_f"]}), tmp_path / "out")
-    check_valid(written)
+    for net, connection in ("req.state", "({req__ft_u_f.state})"), ("req", "(req__ft_u_f)"):
+        _, written, _ = route_to(sources, routes({"net": net, "via": ["u_f"]}), tmp_path / "out")
+        assert f"_out{connection}" in top_text(written)
+        check_valid(written)
 
 
 def test_interfaces_are_rejected(write_sv, tmp_path):
@@ -311,7 +312,7 @@ def test_declarations(design, tmp_path):
 
 
 @pytest.mark.parametrize("type_", [
-    "struct packed {enum logic {A, B} e; logic v;}", "`REQ",
+    "struct packed {enum logic {A, B} e; logic v;}", "`REQ", "wire `REQ", "var `REQ",
 ])
 def test_declarations_that_cannot_be_repeated(design, tmp_path, type_):
     body = f"""
