@@ -150,6 +150,29 @@ def origins(scope: Design, net: Net, part: Part) -> list[Inside]:
     return list({(o.scope.path, o.net.name, o.part): o for o in found}.values())
 
 
+def entries(scope: Design, net: Net, part: Part) -> list[tuple[Design, Connection, Part]]:
+    """The connections by which bits of a net enter the wrappers around it, innermost first.
+
+    Each comes with the module that has the connection, and those bits of its net there.
+    """
+    found = []
+    for source, bits in sources(scope, net, part):
+        for outer in outer_connections(scope, source):
+            assert outer.port_low is not None and scope.parent is not None
+            there = Part(outer.port_low, outer.part.width)
+            if outer.direction is Direction.IN and there.overlaps(bits):
+                here = there.common(bits)
+                above = Part(outer.part.low + here.low - there.low, here.width)
+                found.append((scope.parent, outer, above))
+                found += entries(scope.parent, _holder(scope.parent, outer), above)
+    return found
+
+
+def _holder(scope: Design, connection: Connection) -> Net:
+    """The net that has a connection."""
+    return next(n for n in scope.nets.values() if any(c is connection for c in n.connections))
+
+
 def _outwards(scope: Design, net: Net, part: Part) -> list[tuple[Net, Part, Part]]:
     """The nets of the parent module that bits of a net continue to, with both sets of bits."""
     if scope.parent is None:
@@ -160,9 +183,8 @@ def _outwards(scope: Design, net: Net, part: Part) -> list[tuple[Net, Part, Part
         there = Part(outer.port_low, outer.part.width)
         if there.overlaps(part):
             here = there.common(part)
-            holder = next(n for n in scope.parent.nets.values()
-                          if any(c is outer for c in n.connections))
-            found.append((holder, Part(outer.part.low + here.low - there.low, here.width), here))
+            above = Part(outer.part.low + here.low - there.low, here.width)
+            found.append((_holder(scope.parent, outer), above, here))
     if found:
         return found
     for reader in readers(scope, net, part):

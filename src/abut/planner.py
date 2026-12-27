@@ -224,10 +224,6 @@ class Plan:
     def layout_of(self, instance: str) -> Layout | None:
         return next((x for x in self.layouts if instance in x.instances), None)
 
-    def reconnect_of(self, connection: Connection, part: Part) -> Reconnect | None:
-        return next((r for r in self.reconnects
-                     if r.connection is connection and r.part.covers(part)), None)
-
     def journeys_to(self, sink: Connection, part: Part) -> list[Journey]:
         """How some bits of a flattened net reach one of its sinks."""
         assert isinstance(sink, FlatConnection)
@@ -252,9 +248,13 @@ class Plan:
         return found
 
     def _in_module(self, sink: Connection, part: Part) -> list[Journey]:
-        """Only an output port of the module can have parts that differ."""
+        """Only an output port of the module can have parts that differ.
+
+        Several routes can go directly to a wrapper that reads all their bits, so those with
+        no blocks on the way are left out here, and treated like bits that have no route.
+        """
         found = [Journey(r.part.common(part), r.via, r.cycles) for r in self.reconnects
-                 if r.connection is sink and r.part.overlaps(part)]
+                 if r.connection is sink and r.part.overlaps(part) and r.via]
         at = part.low
         for routed in sorted(found, key=lambda j: j.part.low):
             if routed.part.low > at:
@@ -891,16 +891,19 @@ class _Router:
                 continue
             is_copy = sink.instance in scope.copies
             port = f"the {sink.instance[1:-1]}" if is_copy else f"{sink.instance}.{sink.port}"
-            if sink.instance != PORT and not signal.part.covers(sink.part):
+            to_net = leaving[paths[end_][-2]]
+            # A wrapper can take more than the route, as long as its connection does not change.
+            moves = sink.instance != PORT and to_net != net.name
+            if moves and not signal.part.covers(sink.part):
                 self.fail(f": {port} also reads other bits, as `{signal_of(net, sink.part)}`; "
                           "route all of them, or list the other sinks in `to`")
             part = sink.part.common(signal.part)
-            if self.plan.reconnect_of(sink, part):
+            if any(r.connection is sink and r.part.overlaps(part) and (r.via or through[end_])
+                   for r in self.plan.reconnects):
                 self.fail(f": another route already goes to {port}")
-            to_net = leaving[paths[end_][-2]]
             self.plan.reconnects.append(Reconnect(
                 scope.path, sink, part, to_net, tuple(through[end_]), latency[end_],
-                moves=sink.instance != PORT and to_net != net.name,
+                moves=moves,
                 enum=net.declaration if net.type.is_enum and to_net == end else None))
         return self._join(reads, driver, legs, paths, through, latency, trees, output)
 
@@ -922,6 +925,8 @@ class _Router:
                 continue
             found[sink.instance] = routed[0]
             at = f"the {sink.instance[1:-1]}"
+            if PORT not in paths and all(len(paths[name]) == 2 for name in routed):
+                continue  # nothing here moves, only what is inside wrappers
             others = [_reader(r.name) for r in behind if not r.connection or r.name not in paths]
             if others:
                 self.fail(f" reaches {_reader(routed[0])} through {at}, which "

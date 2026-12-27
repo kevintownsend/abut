@@ -12,6 +12,7 @@ import pytest
 from abut.errors import AbutError
 from abut.frontend import load_design
 from abut.hierarchy import flatten, origins
+from abut.parts import Part
 from abut.planner import plan_feedthroughs
 from abut.rewrite import rewrite, write_outputs
 from abut.routes import parse_routes
@@ -28,7 +29,9 @@ EXPECTED_ERRORS = re.compile(
         "would leave .* also on the way to", "all of them need the same route",
         "so they cannot take different paths", "must connect to exactly",
         "is joined from several nets inside",
-        "reads a part of it there", "no sinks to route to", "both use feedthrough",
+        "also reads other bits", "also connects to other bits", "reads a part of it there",
+        "no sinks to route to", "both use feedthrough", "both take some of the same bits",
+        "has some of the same bits; name the same bits in both",
     )))
 
 
@@ -47,6 +50,10 @@ class RandomDesign:
         self.readers = {b: self.random.sample([x for x in self.blocks if x != b],
                                               self.random.randint(1, min(3, len(self.blocks) - 1)))
                         for b in self.blocks}
+        # Some blocks read only half of a net, at this bit. Wrappers always take all of it.
+        self.halves = {(s, r): self.random.choice((0, 2))
+                       for s, readers in self.readers.items() for r in readers
+                       if self.random.random() < 0.3}
         self.enums = {b for b in self.blocks if self.random.random() < 0.4}
         self.text = "typedef enum logic [3:0] {ZERO, ONE} e_t;\n"
         self.text += "\n".join(self._module(path) for path in ["", *self.wrappers])
@@ -112,6 +119,9 @@ class RandomDesign:
                         lines += self._assign(copy, name)
                         found.append(copy)
                         name = copy
+                if (s, child) in self.halves:
+                    low = self.halves[s, child]
+                    name += f"[{low + 1}:{low}]"
                 connections.append(f".n_{self._name(s)}({name})")
             connected.append(f"    m_{self._name(child)} {child.split('.')[-1]} "
                              f"({', '.join(connections)});")
@@ -128,7 +138,9 @@ class RandomDesign:
         return [f"    assign {copy} = {source};"]
 
     def _block(self, path: str) -> str:
-        ports = ", ".join(f"{d} {self._type(s)} n_{self._name(s)}" for s, d in self._crossing(path))
+        ports = ", ".join(
+            f"{d} {'logic [1:0]' if (s, path) in self.halves else self._type(s)} n_{self._name(s)}"
+            for s, d in self._crossing(path))
         return f"module m_{self._name(path)} ({ports});\n" + "".join(
             f"    assign n_{self._name(s)} = {'ONE' if s in self.enums else "4'd1"};\n"
             for s, d in self._crossing(path) if d == "output") + "endmodule\n"
@@ -163,9 +175,19 @@ class RandomDesign:
         source = self.random.choice(self.blocks)
         readers = self.random.sample(self.readers[source], len(self.readers[source]))
         routes = []
+        select = ""
+        if self.random.random() < 0.4:
+            low = self.random.choice((0, 2))
+            select = f"[{low + 1}:{low}]"
+            readers = [r for r in readers if self.halves.get((source, r), low) == low]
         for _ in range(self.random.randint(1, 2)):
             via = self._via(source, readers[-1] if readers else source)
-            route = {"net": self.net_name(source), "via": via,
+            if select and readers and self.random.random() < 0.6:  # stay in the sink's wrapper
+                around = readers[-1].rpartition(".")[0]
+                near = [b for b in self.children[around]
+                        if b in self.blocks and b not in (source, readers[-1])]
+                via = self.random.sample(near, min(len(near), self.random.randint(1, 2)))
+            route = {"net": self.net_name(source) + select, "via": via,
                      "registers": self.random.randint(0, 2)}
             if readers and self.random.random() < 0.7:
                 route["to"] = [readers.pop()]
@@ -187,18 +209,24 @@ def with_clocks(text: str) -> str:
     return text.replace(", )", ")")
 
 
-def follow(design, plan, instance: str, port: str) -> tuple[str, list[str], int]:
-    """The block that drives an input, the blocks on the way, and the registers in them."""
+def port_bit(connection, bit: int) -> int:
+    """The bit of its port that connects to a bit of a flattened net."""
+    return bit - connection.shift - connection.source.part.low + connection.source.port_low
+
+
+def follow(design, plan, instance: str, port: str, bit: int) -> tuple[str, int, list[str], int]:
+    """The block and its bit that drive an input, the blocks on the way, and their registers."""
     flat = flatten(design)
     way: list[str] = []
     cycles = 0
-    net = next(n for n in flat.nets.values()
-               if any((c.instance, c.port) == (instance, port) for c in n.sinks))
+    ((net, at),) = [(n, at) for n in flat.nets.values() for c in n.sinks
+                    if (c.instance, c.port) == (instance, port)
+                    for at in range(c.part.low, c.part.end) if port_bit(c, at) == bit]
     while True:
-        assert len({(d.instance, d.port) for d in net.drivers}) == 1
-        driver = net.drivers[0]
+        (driver,) = [d for d in net.drivers if d.part.low <= at < d.part.end]
+        bit = port_bit(driver, at)
         if not driver.port.startswith("ft_"):
-            return driver.instance, way[::-1], cycles
+            return driver.instance, bit, way[::-1], cycles
         way.append(driver.instance)
         assert len(way) < 50, "a loop"
         (ft,) = [f for f in plan.feedthroughs
@@ -206,11 +234,12 @@ def follow(design, plan, instance: str, port: str) -> tuple[str, list[str], int]
         cycles += ft.registers
         # A wrapper with a wire in it is a block here, so look at its connection from outside.
         scope = next(s for s in design.scopes() if ft.instance in s.instances)
-        name, part = next((n, c.part) for n in scope.nets.values() for c in n.connections
-                          if (c.instance, c.port) == (ft.instance, ft.in_port))
-        found = {o.scope.qualified(o.net.name) for o in origins(scope, name, part)}
-        assert len(found) == 1
-        net = flat.nets[found.pop()]
+        ((inner, low),) = [(n, c.part.low + bit - c.port_low) for n in scope.nets.values()
+                           for c in n.connections
+                           if (c.instance, c.port) == (ft.instance, ft.in_port)
+                           and c.port_low <= bit < c.port_low + c.part.width]
+        (found,) = origins(scope, inner, Part(low, 1))
+        net, at = flat.nets[found.scope.qualified(found.net.name)], found.part.low
 
 
 def check(seed: int, tmp_path) -> tuple[int, list[str]]:
@@ -235,30 +264,47 @@ def check(seed: int, tmp_path) -> tuple[int, list[str]]:
     routed = load_design(written, "top", open_instances=random_design.wrappers)
 
     flat = flatten(design)
-    for block, readers in random_design.readers.items():
+    blocks = {random_design.net_name(b): b for b in random_design.blocks}
+
+    def split(net: str) -> tuple[str, list[int]]:
+        """The block that drives what a route names, and one bit of each half of it."""
+        name, _, select = net.partition("[")
+        return blocks[name], [int(select[2])] if select else [0, 2]
+
+    def follow_to(block: str, reader: str, bit: int) -> tuple[list[str], int]:
+        """How a bit of a block's output reaches a reader, which must be the right bit."""
         port = f"n_{block.replace('.', '_')}"
+        low = random_design.halves.get((block, reader), 0)
+        driver, found, way, cycles = follow(routed, plan, reader, port, bit - low)
+        assert (driver, found) == (block, bit), (seed, reader, port)
+        return way, cycles
+
+    for block, readers in random_design.readers.items():
         net = flat.nets[random_design.net_name(block)]
         for reader in readers:
-            driver, way, cycles = follow(routed, plan, reader, port)
-            assert driver == block, (seed, reader, port)
-            journeys = [j for c in net.sinks if c.instance == reader
-                        for j in plan.journeys_to(c, c.part)]
-            assert {(j.via, j.cycles) for j in journeys} == {(tuple(way), cycles)}, (
-                seed, reader, port)
+            half = random_design.halves.get((block, reader))
+            for bit in [0, 1, 2, 3] if half is None else [half, half + 1]:
+                way, cycles = follow_to(block, reader, bit)
+                journeys = [j for c in net.sinks if c.instance == reader
+                            for j in plan.journeys_to(c, c.part)
+                            if j.part.low <= bit < j.part.end]
+                assert {(j.via, j.cycles) for j in journeys} == {(tuple(way), cycles)}, (
+                    seed, reader, block, bit)
     for route in plan.routes:
+        block, bits = split(route.net)
         for sink, path in route.paths.items():
             if sink in random_design.blocks:
-                port = next(f"n_{b.replace('.', '_')}" for b in random_design.blocks
-                            if random_design.net_name(b) == route.net)
-                _, way, cycles = follow(routed, plan, sink, port)
-                assert path[1:-1] == way, (seed, route.net, sink)
-                assert route.latency[sink] == cycles
+                for bit in bits:
+                    if bit == random_design.halves.get((block, sink), bit):
+                        way, cycles = follow_to(block, sink, bit)
+                        assert path[1:-1] == way, (seed, route.net, sink)
+                        assert route.latency[sink] == cycles
     for wanted in spec.routes:
+        block, bits = split(wanted.net)
         for sink in wanted.to or []:
-            if sink not in wanted.via:
-                port = next(f"n_{b.replace('.', '_')}" for b in random_design.blocks
-                            if random_design.net_name(b) == wanted.net)
-                assert follow(routed, plan, sink, port)[1] == wanted.via, (seed, sink)
+            for bit in bits if sink not in wanted.via else []:
+                if bit == random_design.halves.get((block, sink), bit):
+                    assert follow_to(block, sink, bit)[0] == wanted.via, (seed, sink)
     return len(routes), reasons
 
 

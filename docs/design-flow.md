@@ -115,6 +115,11 @@ Look at that line. If the net goes on to another block, connect the two blocks w
 instead, so that it is listed and can be routed. There are similar notes for blocks in
 generate blocks and for `inout` ports; check those connections by hand.
 
+With `--open`, a note can also say that a port of the wrapper takes more than a block inside
+reads, such as a whole struct. A route for one field can then go through blocks inside the
+wrapper, but not through blocks outside it. To allow that, route the whole struct, or give the
+wrapper one port for each field.
+
 Once you have a routes file (step 4), give it instead of `--top`, and the list also shows
 which blocks each connection passes through:
 
