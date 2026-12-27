@@ -7,8 +7,9 @@ not be next to the driver.
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from .hierarchy import flatten
+from .hierarchy import FlatConnection, entries, flatten, origins
 from .model import PORT, Connection, Design, Direction
+from .parts import Part
 from .planner import Plan, Signal, signal_of, unroutable_reason
 
 
@@ -62,6 +63,7 @@ def notes(design: Design, ports: bool = False) -> list[str]:
             result.append(f"{signal} is also read at {', '.join(signal.other_reads)}")
             noted.update((signal.net.name, place) for place in signal.other_reads)
 
+    result += _wide_entries(design, ports)
     for net in design.nets.values():
         for driver in net.drivers:
             if driver.instance == PORT and not ports:
@@ -83,6 +85,40 @@ def notes(design: Design, ports: bool = False) -> list[str]:
         result.append("blocks in generate blocks are not listed, nor are their connections: "
                       + ", ".join(design.generated))
     return list(dict.fromkeys(result))
+
+
+def _wide_entries(design: Design, ports: bool) -> list[str]:
+    """Ports of opened wrappers that take more bits than a block inside reads.
+
+    A route for only those bits can go through blocks inside the wrapper, but not outside it,
+    where the connection to the port would have to be split.
+    """
+    found: dict[tuple[str, str], str] = {}  # one for each port, however many parts it has
+    for signal, _, sink in _pairs(design, ports):
+        assert isinstance(sink, FlatConnection)
+        if unroutable_reason(signal) or not signal.part.overlaps(sink.part):
+            continue
+        bits = signal.part.common(sink.part)
+        inner = next(n for n in sink.scope.nets.values()
+                     if any(c is sink.source for c in n.connections))
+        for scope, outer, part in entries(
+                sink.scope, inner, Part(bits.low - sink.shift, bits.width)):
+            if part.covers(outer.part) or (outer.instance, outer.port) in found:
+                continue
+            net = next(n for n in scope.nets.values() if any(c is outer for c in n.connections))
+            tops = origins(scope, net, outer.part)
+            whole = signal_of(tops[0].net, tops[0].part) if len(tops) == 1 else None
+            text = (f"{outer.instance}.{outer.port} takes more than {signal}, which "
+                    f"{sink.instance} reads, so a route for {signal} alone can only go through "
+                    f"blocks inside {outer.instance}")
+            if whole is not None:
+                name = tops[0].scope.qualified(str(whole))
+                flat = signal_of(design.nets[tops[0].scope.qualified(tops[0].net.name)],
+                                 tops[0].part)
+                if flat is not None and not unroutable_reason(flat):
+                    text += f"; to go through others, route {name}"
+            found[outer.instance, outer.port] = text
+    return list(found.values())
 
 
 def _joined_by_inouts(connections: list[Connection]) -> list[str]:

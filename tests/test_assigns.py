@@ -271,9 +271,14 @@ def test_logic_that_reads_the_copy(design, tmp_path):
 
 
 def test_passing_on_a_copy(design, tmp_path):
-    """A block can pass the net on if nothing else reads the copy that it reads."""
+    """The copy can have other readers, as long as it does not have to move."""
+    plan, written, _ = route_to(design(body(SHARED)), routes(
+        {"net": "a", "via": ["u_1"], "to": ["u_3"]}, modules=SHARED_LAYOUTS), tmp_path / "first")
+    text = written[0].read_text()
+    assert "assign b = a;" in text and "u_2 (.i(b)" in text and "u_3 (.i(a__ft_u_1)" in text
+    assert plan.routes[0].paths["u_3"] == ["u_a", "u_1", "u_3"]
     fails(design(body(SHARED)), tmp_path, "which u_2 also gets it from",
-          {"net": "a", "via": ["u_1"], "to": ["u_3"]}, modules=SHARED_LAYOUTS)
+          {"net": "a", "via": ["u_f", "u_1"], "to": ["u_3"]}, modules=SHARED_LAYOUTS)
     top = body(SHARED.replace("snk   u_2 (.i(b));", ""))
     plan, _, _ = route_to(design(top), routes(
         {"net": "a", "via": ["u_f", "u_1"], "to": ["u_3"]},

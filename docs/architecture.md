@@ -18,7 +18,8 @@ before it, and only the frontend knows about pyslang.
 
 `abut nets` stops before the rewriter. It lists the connections between blocks
 (`connections.py`), and their routes if there is a routes file. It notes what it leaves out:
-connections through logic in the top module, blocks in generate blocks, and `inout`s.
+connections through logic in the top module, blocks in generate blocks, and `inout`s. It also
+notes which connections cannot take a feedthrough, or only in some blocks.
 
 `hierarchy.py` follows nets through the ports of wrappers. `abut nets`, and the planner's
 checks of clocks and latency, use it to see the blocks at all levels as if they were in one
@@ -164,7 +165,8 @@ end a net ([decision 0011](decisions/0011-plain-assigns.md)).
 - The route uses the driver's name for the net. The rewriter changes only what the `assign`
   reads, to `a_data__ft_u_b`.
 - Everything that reads the copy moves with it, so a route has to go to all of it, by the same
-  path. If logic reads the copy, `abut` stops.
+  path. If logic reads the copy, `abut` stops. None of this matters if the `assign` does not
+  change, because the route has no blocks before it.
 - An output port joined to its driver this way keeps that `assign`, so the driver does not
   move. `to` names the port.
 
@@ -185,6 +187,10 @@ via = ["u_cl.u_l", "u_cl.u_r"]
 - If the wrapper already has a port for the net, the route uses that instead of a new one.
 - A net has the name it has where it is highest. One that stays in the wrapper is written
   `u_cl.q`.
+- A wrapper's port can take more bits than the route carries, such as a whole struct when the
+  route is for `req.state`. The connection to it then has to stay as it is, so the route can go
+  through blocks in the wrapper, but not through one outside it on the way there. `abut nets
+  --open` notes such ports.
 - Blocks in the wrapper that read the net, and are on no route, get it where it enters. The
   report lists them if that is after another block.
 - A net leaves the wrapper that drives it by one port. If a route takes it through another
@@ -240,8 +246,8 @@ Each of these stops with an error that names the limit, not wrong output.
   wrapper cannot be routed through a block outside it.
 - Logic in a port connection, such as `.p(a & b)` or `.p(bus[i])`, stays on the original
   net. Interfaces are rejected.
-- All bits of a route must come from one port, and each sink's connection must read only
-  bits of the route. A bus that two blocks drive cannot be routed to a sink that reads all
+- All bits of a route must come from one port, and each connection that a route moves must read
+  only bits of the route. A bus that two blocks drive cannot be routed to a sink that reads all
   of it as `.p(bus)`; connect it as `.p({bus[15:8], bus[7:0]})` to route each half.
 - What is routed must have a packed type, such as a vector, an enum or a packed struct. Whole
   unpacked structs and arrays, and `real`, are rejected.

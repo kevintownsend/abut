@@ -688,3 +688,43 @@ def test_enums(write_sv, tmp_path):
     before, after = simulate_both(sources, routed, outputs, tmp_path)
     assert all(len({line.split()[i] for line in before}) > 2 for i in range(1, 6))
     assert after == before
+
+
+WRAPPER_FIELDS = """
+package p;
+    typedef struct packed {logic [3:0] state; logic [3:0] data;} req_t;
+endpackage
+module cluster (input logic clk, input p::req_t req_i, output logic [3:0] q0,
+                output logic [3:0] q1);
+    side          u_l (.ck(clk));
+    side2         u_m (.ck(clk));
+    register #(4) u_f (.clk(clk), .i(req_i.state), .q(q0));
+    register #(4) u_b (.clk(clk), .i(req_i.data), .q(q1));
+endmodule
+module top (input logic clk, output logic [3:0] q0, output logic [3:0] q1, output logic [3:0] q2);
+    p::req_t req;
+    counter  #(8) u_s  (.clk(clk), .o(req));
+    cluster       u_cl (.clk(clk), .req_i(req), .q0(q0), .q1(q1));
+    register #(4) u_t  (.clk(clk), .i(req.data), .q(q2));
+endmodule
+"""
+
+
+@pytest.mark.parametrize("registers", [0, 1])
+def test_fields_in_a_wrapper(write_sv, tmp_path, registers):
+    """Only `data` gets registers. It goes to a block in the wrapper and to one outside it."""
+    sources = write_sv(top=WRAPPER_FIELDS, counter=COUNTER, register=REGISTER, side=SIDE,
+                       side2=SIDE.replace("side", "side2"))
+    spec = routes({"net": "req.state", "via": ["u_cl.u_l"], "to": ["u_cl.u_f"]},
+                  {"net": "req.data", "via": ["u_cl.u_l"], "to": ["u_cl.u_b"],
+                   "registers": registers},
+                  {"net": "req.data", "via": ["u_cl.u_l", "u_cl.u_m"], "to": ["u_t"],
+                   "registers": registers},
+                  modules=({"name": "side", "clock": "ck"}, {"name": "side2", "clock": "ck"}))
+    _, routed, _ = route_to(sources, spec, tmp_path / "routed")
+    lint(routed, "-Wno-DECLFILENAME", "-Wno-UNUSEDSIGNAL", "-Wno-UNDRIVEN")
+    before, after = simulate_both(sources, routed, {"q0": 4, "q1": 4, "q2": 4}, tmp_path)
+    for i, delay in ((1, 0), (2, registers), (3, 2 * registers)):
+        was, now = ([line.split()[i] for line in lines] for lines in (before, after))
+        assert len(set(was)) > 5
+        assert now[delay:] == was[:len(was) - delay]
