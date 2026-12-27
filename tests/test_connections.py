@@ -54,7 +54,7 @@ def test_several_sinks_and_notes(write_sv, capsys, tmp_path):
         sink   u_t1 (.i(n));
         sink   u_t2 (.i(n));
         sink   u_t3 (.i(m));
-        assign z = n;
+        assign z = ~n;
     endmodule
     """
     sources = write_sv(top=top, source=SOURCE, sink=SINK, empty=EMPTY)
@@ -88,12 +88,12 @@ def notes(capsys, sources) -> list[str]:
     return [line.removeprefix("note: ") for line in lines if line.startswith("note: ")]
 
 
-def test_nets_joined_by_an_assign_are_noted(write_sv, capsys, tmp_path):
+def test_nets_joined_by_logic_are_noted(write_sv, capsys, tmp_path):
     top = """module top ();
     logic [3:0] a, b;
     source4 u_a (.o(a));
     empty   u_f ();
-    assign b = a;
+    assign b = ~a;
     sink4   u_b (.i(b));
 endmodule
 """
@@ -117,7 +117,7 @@ def test_only_the_bits_that_are_left_out_are_noted(write_sv, capsys):
     source4 u_a (.o(bus[3:0]));
     source4 u_b (.o(bus[7:4]));
     sink4   u_c (.i(bus[3:0]));
-    assign b = bus[7:4];
+    assign b = ~bus[7:4];
     sink4   u_d (.i(b));
 endmodule
 """

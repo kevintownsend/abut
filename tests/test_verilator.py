@@ -588,3 +588,46 @@ def test_registers_in_nested_blocks(write_sv, tmp_path):
     r0, r1, r2 = ([line.split()[i] for line in after] for i in (1, 2, 3))
     assert (r0, r2) == (y0, y2)
     assert len(set(y1)) > 50 and r1[2:] == y1[:-2]
+
+
+ASSIGNS = """
+module top (input logic clk, input logic [7:0] x, output logic [7:0] y, output logic [7:0] z);
+    logic [7:0]  a_data, d_data, c_y;
+    logic [15:0] c_in;
+    assign c_in[7:0]  = a_data;
+    assign {c_in[11:8], c_in[15:12]} = d_data;
+    assign y = c_y;
+    assign z = x;
+
+    counter  #(.W(8))  u_a (.clk(clk), .o(a_data));
+    register #(.W(1))  u_b (.clk(clk), .i(1'b0), .q());
+    mix                u_c (.clk(clk), .in(c_in), .y(c_y));
+    count3             u_d (.clk(clk), .o(d_data));
+endmodule
+"""
+
+
+@pytest.mark.parametrize("registers", [0, 1])
+def test_nets_joined_by_assigns(write_sv, tmp_path, registers):
+    mix = """
+module mix (input logic clk, input logic [15:0] in, output logic [7:0] y);
+    always_ff @(posedge clk) y <= (in[7:0] ^ (in[15:8] << 1)) + 8'd1;
+endmodule
+"""
+    count3 = COUNTER.replace("counter #(parameter int W = 1)", "count3").replace(
+        "W-1", "7").replace("1'b1", "8'd3")
+    sources = write_sv(top=ASSIGNS, counter=COUNTER, register=REGISTER, mix=mix, count3=count3)
+    spec = routes({"net": "a_data", "via": ["u_b"]},
+                  {"net": "d_data", "via": ["u_b", "u_a"]},
+                  {"net": "c_y", "via": ["u_d"], "to": ["y"], "registers": registers},
+                  {"net": "x", "via": ["u_a", "u_c"], "to": ["z"], "registers": registers},
+                  modules=tuple({"name": m, "clock": "clk"} for m in ("counter", "count3", "mix")))
+    plan, routed, _ = route_to(sources, spec, tmp_path / "routed")
+    assert len(plan.feedthroughs) == 6
+    lint(routed, "-Wno-PINCONNECTEMPTY")
+    before, after = simulate_both(sources, routed, {"y": 8, "z": 8}, tmp_path, {"x": 8})
+    # The input changes between clock edges, so its first register adds no cycle here.
+    for i, delay in ((1, registers), (2, registers)):
+        was, now = ([line.split()[i] for line in lines] for lines in (before, after))
+        assert len(set(was)) > 50
+        assert now[delay + 1:] == was[1:len(was) - delay]

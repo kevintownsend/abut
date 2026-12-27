@@ -11,7 +11,7 @@ import pytest
 
 from abut.errors import AbutError
 from abut.frontend import load_design
-from abut.hierarchy import flatten, outer_connections
+from abut.hierarchy import flatten, origins
 from abut.planner import plan_feedthroughs
 from abut.rewrite import rewrite, write_outputs
 from abut.routes import parse_routes
@@ -25,7 +25,10 @@ EXPECTED_ERRORS = re.compile(
         "and no other, but", "must list the blocks there", "is inside .*, and .* is not",
         "more than one route goes to", "another route already goes to",
         "its routes ask for both",
-        "would leave .* also on the way to", "no sinks to route to", "both use feedthrough",
+        "would leave .* also on the way to", "all of them need the same route",
+        "so they cannot take different paths", "must connect to exactly",
+        "is joined from several nets inside",
+        "reads a part of it there", "no sinks to route to", "both use feedthrough",
     )))
 
 
@@ -39,6 +42,7 @@ class RandomDesign:
         self.wrappers: list[str] = []
         self.children: dict[str, list[str]] = {}
         self._grow("", 0)
+        self.net_names: dict[str, str] = {}
         # Which blocks read each block's output. Every net has at least one reader.
         self.readers = {b: self.random.sample([x for x in self.blocks if x != b],
                                               self.random.randint(1, min(3, len(self.blocks) - 1)))
@@ -82,11 +86,38 @@ class RandomDesign:
         inside = {s for child in self.children[path] for s, _ in self._crossing(child)}
         lines += [f"    logic [3:0] n_{self._name(s)};"
                   for s in sorted(inside - {s for s, _ in ports})]
+        # The names each net has here. Its driver gets the first one.
+        names = {s: [f"n_{self._name(s)}"] for s in sorted(inside)}
+        for s, found in names.items():
+            if (s, "input") not in ports and self.random.random() < 0.2:
+                found.insert(0, f"d_{self._name(s)}")
+                lines += self._assign(found[1], found[0])
+                lines.insert(1, f"    logic [3:0] {found[0]};")
+        connected = []
         for child in self.children[path]:
-            connections = ", ".join(f".n_{self._name(s)}(n_{self._name(s)})"
-                                    for s, _ in self._crossing(child))
-            lines.append(f"    m_{self._name(child)} {child.split('.')[-1]} ({connections});")
+            connections = []
+            for s, direction in self._crossing(child):
+                found = names[s]
+                name = found[0]
+                if direction == "input":
+                    name = self.random.choice(found)
+                    if self.random.random() < 0.3:
+                        copy = f"c{len(found)}_{self._name(s)}"
+                        lines.insert(1, f"    logic [3:0] {copy};")
+                        lines += self._assign(copy, name)
+                        found.append(copy)
+                        name = copy
+                connections.append(f".n_{self._name(s)}({name})")
+            connected.append(f"    m_{self._name(child)} {child.split('.')[-1]} "
+                             f"({', '.join(connections)});")
+        lines += connected
         return "\n".join([*lines, "endmodule\n"])
+
+    def _assign(self, copy: str, source: str) -> list[str]:
+        if self.random.random() < 0.1:
+            return [f"    assign {copy}[1:0] = {source}[1:0];",
+                    f"    assign {copy}[3:2] = {source}[3:2];"]
+        return [f"    assign {copy} = {source};"]
 
     def _block(self, path: str) -> str:
         ports = ", ".join(f"{d} logic [3:0] n_{self._name(s)}" for s, d in self._crossing(path))
@@ -94,15 +125,14 @@ class RandomDesign:
             f"    assign n_{self._name(s)} = 4'd1;\n"
             for s, d in self._crossing(path) if d == "output") + "endmodule\n"
 
+    def find_names(self, design) -> None:
+        """Look up what the routes file calls each block's output."""
+        for name, net in flatten(design).nets.items():
+            for driver in net.drivers:
+                self.net_names[driver.instance] = name
+
     def net_name(self, source: str) -> str:
-        """The name of a block's output where it is highest."""
-        paths = [b.split(".")[:-1] for b in [source, *self.readers[source]]]
-        common = []
-        for parts in zip(*paths, strict=False):
-            if len(set(parts)) > 1:
-                break
-            common.append(parts[0])
-        return ".".join([*common, f"n_{self._name(source)}"])
+        return self.net_names[source]
 
     def _via(self, source: str, sink: str) -> list[str]:
         """Some blocks to pass through, mostly in an order that is possible."""
@@ -157,7 +187,8 @@ def follow(design, plan, instance: str, port: str) -> tuple[str, list[str], int]
     net = next(n for n in flat.nets.values()
                if any((c.instance, c.port) == (instance, port) for c in n.sinks))
     while True:
-        (driver,) = net.drivers
+        assert len({(d.instance, d.port) for d in net.drivers}) == 1
+        driver = net.drivers[0]
         if not driver.port.startswith("ft_"):
             return driver.instance, way[::-1], cycles
         way.append(driver.instance)
@@ -167,13 +198,11 @@ def follow(design, plan, instance: str, port: str) -> tuple[str, list[str], int]
         cycles += ft.registers
         # A wrapper with a wire in it is a block here, so look at its connection from outside.
         scope = next(s for s in design.scopes() if ft.instance in s.instances)
-        name, at = next((n, scope) for n in scope.nets.values() for c in n.connections
-                        if (c.instance, c.port) == (ft.instance, ft.in_port))
-        while outer := outer_connections(at, name):
-            name = next(n for n in at.parent.nets.values()
-                        if any(c is outer[0] for c in n.connections))
-            at = at.parent
-        net = flat.nets[at.qualified(name.name)]
+        name, part = next((n, c.part) for n in scope.nets.values() for c in n.connections
+                          if (c.instance, c.port) == (ft.instance, ft.in_port))
+        found = {o.scope.qualified(o.net.name) for o in origins(scope, name, part)}
+        assert len(found) == 1
+        net = flat.nets[found.pop()]
 
 
 def check(seed: int, tmp_path) -> tuple[int, list[str]]:
@@ -182,6 +211,7 @@ def check(seed: int, tmp_path) -> tuple[int, list[str]]:
     source = tmp_path / f"d{seed}.sv"
     source.write_text(with_clocks(random_design.text))
     design = load_design([source], "top", open_instances=random_design.wrappers)
+    random_design.find_names(design)
     routes: list[dict] = []
     reasons = []
     for _ in range(12):
@@ -203,9 +233,10 @@ def check(seed: int, tmp_path) -> tuple[int, list[str]]:
         for reader in readers:
             driver, way, cycles = follow(routed, plan, reader, port)
             assert driver == block, (seed, reader, port)
-            (sink,) = [c for c in net.sinks if c.instance == reader]
-            (journey,) = plan.journeys_to(sink, sink.part)
-            assert (list(journey.via), journey.cycles) == (way, cycles), (seed, reader, port)
+            journeys = [j for c in net.sinks if c.instance == reader
+                        for j in plan.journeys_to(c, c.part)]
+            assert {(j.via, j.cycles) for j in journeys} == {(tuple(way), cycles)}, (
+                seed, reader, port)
     for route in plan.routes:
         for sink, path in route.paths.items():
             if sink in random_design.blocks:
@@ -217,7 +248,8 @@ def check(seed: int, tmp_path) -> tuple[int, list[str]]:
     for wanted in spec.routes:
         for sink in wanted.to or []:
             if sink not in wanted.via:
-                port = "n_" + wanted.net.rpartition("n_")[2]
+                port = next(f"n_{b.replace('.', '_')}" for b in random_design.blocks
+                            if random_design.net_name(b) == wanted.net)
                 assert follow(routed, plan, sink, port)[1] == wanted.via, (seed, sink)
     return len(routes), reasons
 

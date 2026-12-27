@@ -134,6 +134,21 @@ change.
 In the model, a port is a connection of its net like those of the blocks, with `PORT` in
 place of an instance.
 
+## Nets joined by assigns
+
+An `assign` that only gives bits another name, such as `assign c_in[7:0] = a_data;`, does not
+end a net ([decision 0011](decisions/0011-plain-assigns.md)).
+
+- The frontend records it as a `Copy`, with a connection on the net it reads and one on each
+  net it drives. Anything else is logic: operators, delays, constants, or sides with
+  different widths.
+- The route uses the driver's name for the net. The rewriter changes only what the `assign`
+  reads, to `a_data__ft_u_b`.
+- Everything that reads the copy moves with it, so a route has to go to all of it, by the same
+  path. If logic reads the copy, `abut` stops.
+- An output port joined to its driver this way keeps that `assign`, so the driver does not
+  move. `to` names the port.
+
 ## Blocks inside other blocks
 
 A route can go through blocks inside a **wrapper**, a module that is itself made of blocks
@@ -218,8 +233,9 @@ Each of these stops with an error that names the limit, not wrong output.
   would change those instances too.
 - `inout`s and nets with several drivers cannot be routed.
 - A top-level port must have the same name as its net, unlike `input .p(n)`. A net cannot be
-  routed to an output port if logic in the top module reads it too, nor straight from an
-  input to an output.
+  routed to an output port that is the net itself if logic in the top module reads it too.
+- A route cannot go through blocks in a wrapper that an `assign` crosses from an input to an
+  output.
 - Text that comes from a macro or an included file cannot be edited.
 - Only sinks on direct child instances of the top module or a wrapper can be rerouted. If a
   net is also read elsewhere there (logic, instances in generate blocks,

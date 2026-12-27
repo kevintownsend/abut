@@ -68,6 +68,21 @@ class Connection:
     port_low: int | None = 0
 
 
+@dataclass
+class Copy:
+    """A net, or a part of one, that a plain `assign` gives another name.
+
+    It is much like an instance that passes some bits on. An `assign` from a concatenation has
+    one of these for each net in it, and one to a concatenation has several targets. In the
+    connections, `port_low` counts from the lowest bit of the source.
+    """
+
+    name: str  # such as `(assign at top.sv:5)`, in place of an instance
+    source: Connection  # on the net that it reads
+    targets: list[tuple[str, Connection]]  # on the nets that it drives, with their names
+    start: int  # of the whole statement
+
+
 @dataclass(frozen=True)
 class Use:
     """A place other than a port connection that uses a net, as `file:line`."""
@@ -93,7 +108,7 @@ class Net:
     type: NetType
     declaration: Declaration
     connections: list[Connection] = field(default_factory=list)
-    # Where anything but a port of a direct child instance uses the net: logic in
+    # Where anything but a port of a direct child instance or a `Copy` uses the net: logic in
     # the module, instances in generate blocks, hierarchical references.
     # The rewriter cannot move these.
     other_reads: list[Use] = field(default_factory=list)
@@ -160,6 +175,7 @@ class Design:
     # Instances in the module's generate blocks, as `u_x at file:line`. The rest of the
     # model leaves them out.
     generated: list[str]
+    copies: dict[str, Copy] = field(default_factory=dict)
     path: str = ""  # of the instance it describes; empty for the top module
     parent: Design | None = None
     wrappers: dict[str, Design] = field(default_factory=dict)  # the instances that are opened
