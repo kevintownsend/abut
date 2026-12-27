@@ -595,7 +595,7 @@ module top (input logic clk, input logic [7:0] x, output logic [7:0] y, output l
     logic [7:0]  a_data, d_data, c_y;
     logic [15:0] c_in;
     assign c_in[7:0]  = a_data;
-    assign {c_in[11:8], c_in[15:12]} = d_data;
+    assign {c_in[11:8], c_in[15:12]} = {d_data[7:4], 2'b10, d_data[1:0]};
     assign y = c_y;
     assign z = x;
 
@@ -624,7 +624,7 @@ endmodule
                   modules=tuple({"name": m, "clock": "clk"} for m in ("counter", "count3", "mix")))
     plan, routed, _ = route_to(sources, spec, tmp_path / "routed")
     assert len(plan.feedthroughs) == 6
-    lint(routed, "-Wno-PINCONNECTEMPTY")
+    lint(routed, "-Wno-PINCONNECTEMPTY", "-Wno-UNUSEDSIGNAL")  # c_in has constants
     before, after = simulate_both(sources, routed, {"y": 8, "z": 8}, tmp_path, {"x": 8})
     # The input changes between clock edges, so its first register adds no cycle here.
     for i, delay in ((1, registers), (2, registers)):

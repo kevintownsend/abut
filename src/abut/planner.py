@@ -84,6 +84,8 @@ def find_signal(design: Design, text: str) -> tuple[Design, Signal]:
             raise
         raise AbutError(f"net `{text}`: {scope.path} has no net or part `{rest}`") from None
     found = origins(scope, signal.net, signal.part)
+    # Bits that an `assign` sets to a constant have no driver to name.
+    found = [o for o in found if any(d.part.overlaps(o.part) for d in o.net.drivers)] or found
     if [(o.scope.path, o.net.name, o.part) for o in found] != [
             (scope.path, signal.net.name, signal.part)]:
         names = " or ".join(dict.fromkeys(
@@ -333,7 +335,7 @@ def plan_feedthroughs(design: Design, spec: RouteSpec) -> Plan:
     for layout in plan.layouts:
         _check_in_place(flat, layout)
         _check_wrappers(design, layout, plan)
-    plan.warnings = _skewed_parts(design, flat, plan)
+    plan.warnings = _skewed_parts(design, flat, plan) + _used_elsewhere(design, plan)
     return plan
 
 
@@ -524,6 +526,18 @@ def _check_in_place(design: Design, layout: Layout) -> None:
             "the top module, and adding feedthroughs would change those too; use `groups` with "
             "names other than the module's, so that abut makes copies"
         )
+
+
+def _used_elsewhere(design: Design, plan: Plan) -> list[str]:
+    """Warn about edited modules that modules outside the top module's hierarchy use too."""
+    return [
+        f"module `{layout.module}` gets feedthrough ports, but {', '.join(users)} also "
+        f"use{'s' if len(users) == 1 else ''} it, outside {design.top}, and will leave them "
+        "unconnected; to keep the original module for that, give it a [[module]] entry with "
+        "`layout = \"unique\"`"
+        for layout in plan.layouts if not layout.is_copy and layout.feedthroughs
+        if (users := design.other_users.get(layout.module))
+    ]
 
 
 def unroutable_reason(signal: Signal) -> str | None:
