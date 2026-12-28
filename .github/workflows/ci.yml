@@ -27,14 +27,18 @@ jobs:
       - run: mypy
 
   python:
-    name: Python 3.14
+    name: Python ${{ matrix.python }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.14"
+          python-version: ${{ matrix.python }}
       # The OpenROAD example's tests skip themselves without tclsh; install it so they run.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tcl
       - run: tclsh <<< 'puts [info patchlevel]'

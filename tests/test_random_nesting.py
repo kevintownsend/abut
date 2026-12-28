@@ -141,8 +141,9 @@ class RandomDesign:
         ports = ", ".join(
             f"{d} {'logic [1:0]' if (s, path) in self.halves else self._type(s)} n_{self._name(s)}"
             for s, d in self._crossing(path))
+        one = "4'd1"
         return f"module m_{self._name(path)} ({ports});\n" + "".join(
-            f"    assign n_{self._name(s)} = {'ONE' if s in self.enums else "4'd1"};\n"
+            f"    assign n_{self._name(s)} = {'ONE' if s in self.enums else one};\n"
             for s, d in self._crossing(path) if d == "output") + "endmodule\n"
 
     def find_names(self, design) -> None:

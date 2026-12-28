@@ -1,6 +1,6 @@
 # 0001: Python, with pyslang as the SystemVerilog frontend
 
-- **Status:** Accepted
+- **Status:** Accepted, changed in part by 0013
 - **Date:** 2026-12-25
 
 ## Context

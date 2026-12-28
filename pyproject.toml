@@ -1,16 +1,17 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "abut"
-version = "0.0.1"
 description = "Insert feedthroughs into SystemVerilog designs"
 readme = "README.md"
 license = "Apache-2.0"
-requires-python = ">=3.14"
+license-files = ["LICENSE"]
+dynamic = ["version"]
+requires-python = ">=3.11"
 dependencies = [
-    "pyslang>=12",
+    "pyslang>=12.1,<13",  # 12.0 lacks a call that abut uses; major versions change the API
 ]
 
 [project.optional-dependencies]
@@ -22,6 +23,9 @@ dev = [
 
 [project.scripts]
 abut = "abut.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "abut.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]

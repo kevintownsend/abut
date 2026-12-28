@@ -6,7 +6,7 @@ per decision, so that the reasoning behind them is not lost.
 ## Adding a decision
 
 1. Copy [`template.md`](template.md) to `NNNN-short-title.md`, using the next
-   free number (for example `0013-pin-placement.md`).
+   free number (for example `0014-pin-placement.md`).
 2. Fill it in and set its status to `Proposed`.
 3. When it is agreed, set the status to `Accepted`.
 
@@ -18,7 +18,7 @@ the rest still holds.
 
 | No. | Decision | Status |
 | --- | -------- | ------ |
-| [0001](0001-python-and-pyslang.md) | Python, with pyslang as the SystemVerilog frontend | Accepted |
+| [0001](0001-python-and-pyslang.md) | Python, with pyslang as the SystemVerilog frontend | Accepted, changed in part by 0013 |
 | [0002](0002-rewrite-by-source-edits.md) | Insert feedthroughs by editing the original source text | Accepted |
 | [0003](0003-routes-file.md) | Routes are an input; placement is out of scope | Accepted |
 | [0004](0004-feedthrough-representation.md) | How a feedthrough appears in the RTL | Accepted, changed in part by 0005, 0006 and 0009 |
@@ -30,3 +30,4 @@ the rest still holds.
 | [0010](0010-nested-blocks.md) | Blocks inside other blocks | Accepted, step 3 not built yet |
 | [0011](0011-plain-assigns.md) | Nets joined by plain assigns | Accepted |
 | [0012](0012-split-connections.md) | Ports that read bits from several drivers | Accepted |
+| [0013](0013-python-3-11.md) | Support Python 3.11 and later | Accepted |

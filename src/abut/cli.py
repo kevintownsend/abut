@@ -9,6 +9,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from . import __version__
 from .connections import block_connections, notes
 from .errors import AbutError
 from .frontend import load_design
@@ -20,6 +21,7 @@ from .routes import load_routes
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="abut", description=__doc__.split("\n")[0])
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     def add_common(p: argparse.ArgumentParser, routes_required: bool = True) -> None:
