@@ -182,6 +182,19 @@ class Reconnect:
     moves: bool = True
     # The declaration of the enum that the connection reads, if `new_net` is a plain vector.
     enum: Declaration | None = None
+    net: Net = field(kw_only=True)  # the one that the connection reads, in its module
+    bare: bool = False  # `new_net` has only the bits of `part`, and not the type of `net`
+
+
+@dataclass(frozen=True)
+class SplitConnection:
+    """A connection whose bits are on several nets after routing."""
+
+    connection: Connection
+    pieces: list[str]  # from the highest bit to the lowest
+    reader: str  # such as `u_h.alerts`
+    left: list[str]  # the bits that no route carries, by the names in the routes file
+    enum: Declaration | None  # if the connection reads an enum, which needs a cast
 
 
 @dataclass(frozen=True)
@@ -218,6 +231,7 @@ class Plan:
     layouts: list[Layout] = field(default_factory=list)
     feedthroughs: list[Feedthrough] = field(default_factory=list)
     reconnects: list[Reconnect] = field(default_factory=list)
+    splits: list[SplitConnection] = field(default_factory=list)
     new_nets: list[NewNet] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -332,7 +346,8 @@ def plan_feedthroughs(design: Design, spec: RouteSpec) -> Plan:
             raise AbutError(f"net `{name}` cannot be routed: it {reason}")
         router = _Router(plan, name, key[0], signal.part, routed)
         router.route(scope, signal, routes)
-    _check_overlaps_at_ports(routed)
+    _check_overlaps(routed)
+    plan.splits = _split_connections(plan.reconnects)
     for nets in spec.aligned:
         _check_aligned(design, flat, nets, plan)
     for layout in plan.layouts:
@@ -342,11 +357,77 @@ def plan_feedthroughs(design: Design, spec: RouteSpec) -> Plan:
     return plan
 
 
-def _check_overlaps_at_ports(routed: list[_Routed]) -> None:
-    """A route to an output port moves the driver, so other routes cannot start at its old net."""
+def split_problem(net: Net, connection: Connection) -> str | None:
+    """Why a connection cannot become a concatenation, as the end of "it ...", or None."""
+    signal = signal_of(net, connection.part)
+    if signal is None or not signal.type.packed:
+        return "is an unpacked array or struct"
+    if connection.sign_extended:
+        return "is signed, and the port is wider"
+    if signal.type.is_enum and signal.select:
+        return "is an enum in another type"
+    return None
+
+
+def _split_connections(reconnects: list[Reconnect]) -> list[SplitConnection]:
+    """The connections that no single net has all the bits of any more."""
+    groups: dict[int, list[Reconnect]] = {}
+    for r in reconnects:
+        groups.setdefault(id(r.connection), []).append(r)
+    splits = []
+    for group in groups.values():
+        connection, net, scope = group[0].connection, group[0].net, group[0].scope
+        moved = sorted((r for r in group if r.moves), key=lambda r: r.part.low)
+        if not moved or moved[0].part.covers(connection.part):
+            continue
+        found: list[tuple[str, Part, bool]] = []  # net, bits, whether it has only those
+        at = connection.part.low
+        for r in moved:
+            found += [(net.name, Part(at, r.part.low - at), False), (r.new_net, r.part, r.bare)]
+            at = r.part.end
+        found.append((net.name, Part(at, connection.part.end - at), False))
+        segments: list[tuple[str, Part, bool]] = []
+        for name, bits, bare in found:
+            low = bits.low
+            if bits.width and segments and segments[-1][0] == name:  # neighbors on one net
+                low = segments.pop()[1].low
+            if bits.width:
+                segments.append((name, Part(low, bits.end - low), bare))
+
+        pieces = [f"{name}{select}" for name, bits, bare in reversed(segments)
+                  for select, _ in ([("", net.type)] if bare else net.type.split(bits))]
+        # A route that goes straight to a wrapper carries its bits without moving them.
+        left = [bits for name, bits, _ in reversed(segments) if name == net.name]
+        for r in group:
+            if not r.moves:
+                left = [p for bits in left for p in bits.without(r.part)]
+        prefix = f"{scope}." if scope else ""
+        signal = signal_of(net, connection.part)
+        splits.append(SplitConnection(
+            connection, pieces, _connection_text(connection),
+            [f"{prefix}{net.name}{select}" for bits in reversed(left)
+             for select, _ in net.type.split(bits)]
+            if any(r.via for r in moved) else [],
+            net.declaration if signal and signal.type.is_enum else None))
+    return splits
+
+
+def _check_overlaps(routed: list[_Routed]) -> None:
+    """Some routes change where their bits start, for all other routes with those bits.
+
+    One to an output port moves the driver. One that leaves the driver's wrapper after another
+    block delays what everything outside gets.
+    """
     for a in routed:
         for b in routed:
-            if a.to_port and a.net is b.net and a.part != b.part and a.part.overlaps(b.part):
+            if a.net is not b.net or a.part == b.part or not a.part.overlaps(b.part):
+                continue
+            if a.leaves_after:
+                raise AbutError(
+                    f"net `{a.name}` leaves its wrapper after {a.leaves_after}, and `{b.name}` "
+                    "has some of the same bits; name the same bits in both routes"
+                )
+            if a.to_port:
                 raise AbutError(
                     f"net `{a.name}` is routed to {_port_text(a.scope)}, and `{b.name}` has some "
                     "of the same bits; name the same bits in both routes"
@@ -575,6 +656,8 @@ class _Routed:
     net: Net
     part: Part
     to_port: bool  # if so, its driver moved to a new net
+    # The block after which it leaves the wrapper that drives it, if there is one.
+    leaves_after: str | None
 
 
 @dataclass(frozen=True)
@@ -880,7 +963,9 @@ class _Router:
 
         if PORT in paths:
             self._move_driver(scope, signal, arrivals, leaving[driver])
-        self.routed.append(_Routed(self.name, scope, net, signal.part, PORT in paths))
+        exit_path = trees[driver].paths.get(trees[driver].output, []) if driver in trees else []
+        self.routed.append(_Routed(self.name, scope, net, signal.part, PORT in paths,
+                                   exit_path[-2] if len(exit_path) > 2 else None))
 
         latency = {sink: sum(cycles[n] for n in path[1:-1]) for sink, path in paths.items()}
         through = {sink: [b for n in path[1:-1] for b in blocks[n]]
@@ -889,14 +974,12 @@ class _Router:
             end_ = arrivals.get(sink.instance)
             if end_ is None or end_ == NEW_OUTPUT:
                 continue
-            is_copy = sink.instance in scope.copies
-            port = f"the {sink.instance[1:-1]}" if is_copy else f"{sink.instance}.{sink.port}"
+            port = _connection_text(sink)
             to_net = leaving[paths[end_][-2]]
             # A wrapper can take more than the route, as long as its connection does not change.
             moves = sink.instance != PORT and to_net != net.name
-            if moves and not signal.part.covers(sink.part):
-                self.fail(f": {port} also reads other bits, as `{signal_of(net, sink.part)}`; "
-                          "route all of them, or list the other sinks in `to`")
+            if moves:
+                self._check_split(net, sink, signal.part, port)
             part = sink.part.common(signal.part)
             if any(r.connection is sink and r.part.overlaps(part) and (r.via or through[end_])
                    for r in self.plan.reconnects):
@@ -904,7 +987,8 @@ class _Router:
             self.plan.reconnects.append(Reconnect(
                 scope.path, sink, part, to_net, tuple(through[end_]), latency[end_],
                 moves=moves,
-                enum=net.declaration if net.type.is_enum and to_net == end else None))
+                enum=net.declaration if net.type.is_enum and to_net == end else None,
+                net=net, bare=to_net == end))
         return self._join(reads, driver, legs, paths, through, latency, trees, output)
 
     def _arrivals(self, scope: Design, signal: Signal, reads: list[Reader],
@@ -1205,17 +1289,27 @@ class _Router:
                      new_net: str) -> None:
         """Move the driver of an output port, and the sinks without a route, to a new net."""
         (driver,) = signal.drivers
+        if not signal.part.covers(driver.part):
+            self.fail(
+                f": {driver.instance}.{driver.port} also connects to other bits, as "
+                f"`{signal_of(signal.net, driver.part)}`. A route to {_port_text(scope)} moves "
+                "this connection to another net, so it must have all of its bits"
+            )
         staying = [s for s in signal.sinks if s.instance not in arrivals]
+        for sink in staying:
+            self._check_split(signal.net, sink, signal.part, _connection_text(sink))
         for connection in [driver, *staying]:
-            if not signal.part.covers(connection.part):
-                self.fail(
-                    f": {connection.instance}.{connection.port} also connects to other bits, as "
-                    f"`{signal_of(signal.net, connection.part)}`. A route to "
-                    f"{_port_text(scope)} moves this connection to another net, so it must have "
-                    "all of its bits"
-                )
             self.plan.reconnects.append(
-                Reconnect(scope.path, connection, connection.part, new_net, (), 0))
+                Reconnect(scope.path, connection, connection.part.common(signal.part), new_net,
+                          (), 0, net=signal.net))
+
+    def _check_split(self, net: Net, sink: Connection, part: Part, port: str) -> None:
+        """If a route carries only some bits of a connection, it has to become several."""
+        problem = None if part.covers(sink.part) else split_problem(net, sink)
+        if problem:
+            self.fail(f": {port} also reads other bits, as `{signal_of(net, sink.part)}`, and "
+                      f"abut cannot split that, because it {problem}; route all of it, or list "
+                      "the other sinks in `to`")
 
     def _clock_net(self, scope: Design, instance: str, layout: Layout) -> str:
         """The net, or the bit of one, that clocks the registers in an instance."""
@@ -1238,6 +1332,12 @@ def _outermost(scope: Design, net: Net, part: Part) -> str:
     """What the routes file calls a part of a net."""
     found = origins(scope, net, part)[0]
     return found.scope.qualified(str(signal_of(found.net, found.part)))
+
+
+def _connection_text(connection: Connection) -> str:
+    if is_port(connection.instance):
+        return f"the {connection.instance[1:-1]}"  # an `assign`
+    return f"{connection.instance}.{connection.port}"
 
 
 def _described(own_port: str | None) -> str:

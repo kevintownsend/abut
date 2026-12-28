@@ -5,6 +5,7 @@ two ways of writing the same bits compare equal. A `NetType` translates between
 bits and SystemVerilog selects such as `[7:0]` or `.data[3]`.
 """
 
+import itertools
 import re
 from dataclasses import dataclass
 
@@ -28,6 +29,11 @@ class Part:
 
     def overlaps(self, other: Part) -> bool:
         return self.low < other.end and other.low < self.end
+
+    def without(self, gone: Part) -> list[Part]:
+        """What is left without some bits, from the highest bit to the lowest."""
+        left = Part(gone.end, self.end - gone.end), Part(self.low, gone.low - self.low)
+        return [p for p in left if p.width > 0] if self.overlaps(gone) else [self]
 
     def common(self, other: Part) -> Part:
         low = max(self.low, other.low)
@@ -96,6 +102,38 @@ class NetType:
                 if inner:
                     return f".{name}{inner[0]}", inner[1]
         return None
+
+    def split(self, part: Part) -> list[tuple[str, NetType]]:
+        """The selects that together have some bits, from the highest bit to the lowest.
+
+        They are as few as possible, such as one field and a slice of the next.
+        """
+        found = self.describe(part)
+        if found:
+            return [found]
+        if self.element is not None:
+            size = self.element.width
+            # Whole elements in the middle, and a part of one at each end.
+            middle = -(-part.low // size) * size, part.end // size * size
+            cuts = sorted({part.low, part.end, *(c for c in middle if part.low < c < part.end)})
+            result = []
+            for low, end in itertools.pairwise(cuts):
+                whole = self.describe(Part(low, end - low))
+                at = low // size
+                result.append([whole] if whole else self.element._split_as(
+                    f"[{self._index(at)}]", Part(at * size, size), Part(low, end - low)))
+            return [select for selects in reversed(result) for select in selects]
+        fields = [(f".{name}", Part(low, type_.width), type_) for name, low, type_ in self.fields]
+        # The fields of a union have the same bits, so one of them is enough.
+        fields = [f for f in fields if f[1].covers(part)][:1] or sorted(
+            (f for f in fields if f[1].overlaps(part)), key=lambda f: -f[1].low)
+        return [x for name, bits, type_ in fields for x in type_._split_as(name, bits, part)]
+
+    def _split_as(self, name: str, bits: Part, part: Part) -> list[tuple[str, NetType]]:
+        """The same for an element or a field that is at `bits`."""
+        common = bits.common(part)
+        return [(name + rest, type_)
+                for rest, type_ in self.split(Part(common.low - bits.low, common.width))]
 
     def _position(self, index: int) -> int:
         """How many elements are below an index."""

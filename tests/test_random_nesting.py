@@ -29,7 +29,7 @@ EXPECTED_ERRORS = re.compile(
         "would leave .* also on the way to", "all of them need the same route",
         "so they cannot take different paths", "must connect to exactly",
         "is joined from several nets inside",
-        "also reads other bits", "also connects to other bits", "reads a part of it there",
+        "also connects to other bits", "reads a part of it there",
         "no sinks to route to", "both use feedthrough", "both take some of the same bits",
         "has some of the same bits; name the same bits in both",
     )))

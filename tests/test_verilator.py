@@ -728,3 +728,52 @@ def test_fields_in_a_wrapper(write_sv, tmp_path, registers):
         was, now = ([line.split()[i] for line in lines] for lines in (before, after))
         assert len(set(was)) > 5
         assert now[delay:] == was[:len(was) - delay]
+
+
+SPLIT = """
+package p;
+    typedef struct packed {logic [2:0] kind; logic [4:0] data;} req_t;
+endpackage
+module cluster (input logic clk, input p::req_t req_i, output logic [7:0] q);
+    side          u_l (.ck(clk));
+    register #(8) u_i (.clk(clk), .i(req_i), .q(q));
+endmodule
+module top (input logic clk, output logic [15:0] q0, output logic [7:0] q1, output logic [15:0] q2);
+    logic [3:0][3:0] all;
+    logic [15:0]     copy;
+    p::req_t         req;
+    assign copy = {all[1:0], all[3:2]};
+    counter #(4, 1) u_s0 (.clk(clk), .o(all[0]));
+    counter #(4, 3) u_s1 (.clk(clk), .o(all[1]));
+    counter #(4, 5) u_s2 (.clk(clk), .o(all[2]));
+    counter #(4, 7) u_s3 (.clk(clk), .o(all[3]));
+    counter #(3, 1) u_k  (.clk(clk), .o(req.kind));
+    counter #(5, 3) u_d  (.clk(clk), .o(req.data));
+    side2           u_f  (.ck(clk));
+    cluster         u_cl (.clk(clk), .req_i(req), .q(q1));
+    register #(16)  u_h  (.clk(clk), .i(all), .q(q0));
+    register #(16)  u_c  (.clk(clk), .i(copy), .q(q2));
+endmodule
+"""
+
+
+@pytest.mark.parametrize("registers", [0, 1])
+def test_split_connections(write_sv, tmp_path, registers):
+    """An array, an `assign`, and a struct that enters a wrapper, each with only some routes."""
+    step = COUNTER.replace("int W = 1", "int W = 1, parameter int S = 1").replace("1'b1", "W'(S)")
+    sources = write_sv(top=SPLIT, counter=step, register=REGISTER, side=SIDE,
+                       side2=SIDE.replace("side", "side2"))
+    spec = routes({"net": "all[1]", "via": ["u_f"], "registers": registers},
+                  {"net": "all[3]", "via": ["u_f", "u_cl"], "to": ["u_h"]},
+                  {"net": "req.kind", "via": ["u_f", "u_cl.u_l"]},
+                  modules=({"name": "side2", "clock": "ck"},))
+    plan, routed, _ = route_to(sources, spec, tmp_path / "routed")
+    assert len(plan.splits) == 4
+    lint(routed, "-Wno-DECLFILENAME", "-Wno-UNUSEDSIGNAL", "-Wno-UNDRIVEN")
+    before, after = simulate_both(sources, routed, {"q0": 16, "q1": 8, "q2": 16}, tmp_path)
+    # Where the bits of `all[1]` are in each output. Only those can be late.
+    for i, late in ((1, 0xF0), (2, 0), (3, 0xF000)):
+        was, now = ([int(line.split()[i], 16) for line in lines] for lines in (before, after))
+        assert len(set(was)) > 10
+        assert [x & ~late for x in now] == [x & ~late for x in was]
+        assert [x & late for x in now[registers:]] == [x & late for x in was[:len(was) - registers]]

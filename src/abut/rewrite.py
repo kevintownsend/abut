@@ -13,8 +13,10 @@ from pathlib import Path
 
 from .errors import AbutError
 from .hierarchy import is_port
-from .model import Design, ModuleDef, Span
+from .model import Connection, Declaration, Design, ModuleDef, Span
 from .planner import Layout, Plan, feedthrough_ports, logic
+
+_LINE_LENGTH = 100  # for the lines that abut writes
 
 
 @dataclass(frozen=True)
@@ -103,23 +105,54 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
 
     # 4. Move each sink beyond a feedthrough onto the feedthrough's output. For an output
     # port of the module, move the driver instead.
+    for split in plan.splits:
+        conn = split.connection
+        what = _connection_text(conn)
+        file = _editable(conn.whole.file, what)
+        text = split.pieces[0]
+        if len(split.pieces) > 1:
+            cast = ""
+            if split.enum:
+                cast = f"{_cast_type(split.enum, what)}'("
+            text = _concatenation(split.pieces, sources[file], conn.whole.start, cast)
+        edits[file].append(Edit(conn.whole.start, conn.whole.end, conn.template.format(text)))
+    done = {id(split.connection) for split in plan.splits}
     for rc in plan.reconnects:
         conn = rc.connection
-        if not rc.moves:
-            continue  # it is already connected to this net
-        what = f"the connection to {conn.instance}.{conn.port}"
-        if is_port(conn.instance):
-            what = f"the {conn.instance[1:-1]}"
+        if not rc.moves or id(conn) in done:
+            continue  # it is already connected to this net, or has several
+        what = _connection_text(conn)
         file = _editable(conn.expr.file, what)
         new_net = rc.new_net
         # A select of a cast is not allowed, but a select of plain bits needs no cast.
         if rc.enum and not sources[file][conn.expr.end :].lstrip().startswith(b"["):
-            if rc.enum.type is None:
-                raise _cannot_repeat(f"{what} needs a cast to the type of the net it reads")
-            new_net = f"{rc.enum.type}'({new_net})"
+            new_net = f"{_cast_type(rc.enum, what)}'({new_net})"
         edits[file].append(Edit(conn.expr.start, conn.expr.end, conn.template.format(new_net)))
 
     return {f: _apply(f, sources[f], edits.get(f, [])).decode() for f in design.files}
+
+
+def _connection_text(conn: Connection) -> str:
+    if is_port(conn.instance):
+        return f"the {conn.instance[1:-1]}"
+    return f"the connection to {conn.instance}.{conn.port}"
+
+
+def _cast_type(declaration: Declaration, what: str) -> str:
+    if declaration.type is None:
+        raise _cannot_repeat(f"{what} needs a cast to the type of the net it reads")
+    return declaration.type
+
+
+def _concatenation(pieces: list[str], text: bytes, at: int, cast: str) -> str:
+    """Join nets into one expression, with each on its own line if one line is too short."""
+    before = len(text[text.rfind(b"\n", 0, at) + 1 : at])
+    line = f"{cast}{{{', '.join(pieces)}}}{')' if cast else ''}"
+    if before + len(line) <= _LINE_LENGTH:
+        return line
+    indent = _indent_at(text, at)
+    lines = ",\n".join(f"{indent}    {piece}" for piece in pieces)
+    return f"{cast}{{\n{lines}\n{indent}}}{')' if cast else ''}"
 
 
 def _declaration_edits(design: Design, plan: Plan, file: Path, text: bytes) -> list[Edit]:

@@ -117,14 +117,26 @@ def test_nested_wrappers(design, tmp_path):
     inside = {"net": "req.state", "via": ["u_o.u_cl.u_l"], "to": ["u_o.u_cl.u_f"]}
     _, written, _ = route_to(sources, routes(inside), tmp_path / "out")
     assert "cluster u_cl (.req_i(all_i));" in text_of(written, "cluster")
-    error(sources, routes({**inside, "via": ["u_o.u_g", "u_o.u_cl.u_l"]}), tmp_path,
-          "u_o.u_cl.req_i also reads other bits, as `all_i`")
+    outside = {**inside, "via": ["u_o.u_g", "u_o.u_cl.u_l"]}
+    plan, written, _ = route_to(sources, routes(outside), tmp_path / "out")
+    assert "u_cl (.req_i({all_i__ft_u_g.state, all_i.data}));" in text_of(written, "cluster")
+    assert plan.routes[0].paths == {
+        "u_o.u_cl.u_f": ["u_s", "u_o.u_g", "u_o.u_cl.u_l", "u_o.u_cl.u_f"]}
 
 
 @pytest.mark.parametrize("via", [["u_x"], ["u_x", "u_cl.u_l"]])
-def test_connection_that_would_have_to_be_split(design, tmp_path, via):
-    error(design(), routes({**STATE, "via": via}), tmp_path,
-          "u_cl.req_i also reads other bits, as `req`")
+def test_connection_that_has_to_be_split(design, tmp_path, via):
+    plan, written, _ = route_to(design(), routes({**STATE, "via": via}), tmp_path / "out")
+    assert "u_cl (.req_i({req__ft_u_x.state, req.data}))" in text_of(written, "top")
+    assert plan.routes[0].paths == {"u_cl.u_f": ["u_s", *via, "u_cl.u_f"]}
+    assert plan.splits[0].left == ["req.data"]
+
+
+def test_field_with_a_route_inside_is_not_left(design, tmp_path):
+    spec = routes({**STATE, "via": ["u_x"]},
+                  {"net": "req.data", "via": ["u_cl.u_l"], "to": ["u_cl.u_b"]})
+    plan, _, _ = route_to(design(), spec, tmp_path / "out")
+    assert plan.splits[0].left == []
 
 
 @pytest.mark.parametrize("net", ["req.state", "req.data"])
@@ -149,12 +161,44 @@ def test_overlapping_parts_in_one_wrapper(design, tmp_path):
         {"u_cl.u_b": ["u_s", "u_cl.u_l", "u_cl.u_b"]}]
 
 
-def test_nets_notes_the_port_once(design, capsys):
+def test_another_route_that_leaves_the_driver_later(write_sv, tmp_path):
+    """Everything outside gets what leaves the wrapper, so both routes would go through u_l."""
+    sources = write_sv(blocks=BLOCKS, top="""
+    module maker (output p::req_t req_o);
+        src u_s (.o(req_o));
+        f1  u_l ();
+    endmodule
+    module top ();
+        p::req_t req;
+        maker u_m (.req_o(req));
+        f2    u_x ();
+        reads u_r (.req_i(req));
+    endmodule
+    module reads (input p::req_t req_i);
+        f3  u_g ();
+        all u_a (.i(req_i));
+        two u_t (.i(req_i.state));
+    endmodule
+    """)
+    spec = routes({"net": "req", "via": ["u_m.u_l"], "to": ["u_r.u_a"]},
+                  {"net": "req.state", "via": ["u_r.u_g"], "to": ["u_r.u_t"]})
+    error(sources, spec, tmp_path, "`req` leaves its wrapper after u_m.u_l, and `req.state` has "
+          "some of the same bits")
+
+
+def test_nets_notes_ports_that_cannot_be_split(design, capsys):
     def notes(*args) -> list[str]:
-        assert main(["nets", "--top", "top", *args, *map(str, design())]) == 0
+        assert main(["nets", "--top", "top", *args, *map(str, sources)]) == 0
         return [x for x in capsys.readouterr().out.splitlines() if x.startswith("note")]
-    (note,) = notes("--open", "cluster")
+    sources = design()
+    assert notes("--open", "cluster") == []
+    for source in sources:
+        source.write_text(source.read_text().replace("struct packed", "struct").replace(
+            "o = '0", "o = '{default: '0}"))
+    whole, note = notes("--open", "cluster")
+    assert whole.startswith("note: req cannot take a feedthrough: it is an unpacked struct")
     assert note == (
         "note: u_cl.req_i takes more than req.state, which u_cl.u_f reads, so a route for "
-        "req.state alone can only go through blocks inside u_cl; to go through others, route req")
-    assert notes() == []
+        "req.state alone can only go through blocks inside u_cl; abut cannot split the "
+        "connection, because it is an unpacked array or struct")
+    assert notes() == [whole]

@@ -8,6 +8,7 @@ exact source ranges for every piece of syntax, which the rewriter needs.
 import re
 from collections import Counter
 from collections.abc import Collection, Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from pyslang import Bag, DiagnosticEngine, SourceManager, ast, parsing, syntax
@@ -152,6 +153,17 @@ def _other_users(compilation: ast.Compilation, used: set[str]) -> dict[str, list
 
         definition.syntax.visit(visit)
     return {module: sorted(found) for module, found in users.items()}
+
+
+@dataclass(frozen=True)
+class _Piece:
+    """A net, or a part of one, in an expression."""
+
+    expr: ast.Expression  # the name with its selects
+    name: ast.ValueExpressionBase
+    part: Part
+    low: int | None  # its lowest bit in the expression, or None if it is there twice or cut off
+    sign_extended: bool
 
 
 class _Builder:
@@ -395,7 +407,8 @@ class _Builder:
 
         target.visit(lookup_table=dict.fromkeys(_REFERENCES, check))
 
-        for name, part, low in self._parts(target):
+        for piece in self._parts(target):
+            name, part = piece.name, piece.part
             self._connected.add(_key(name))
             expr_span, template = self._connection_edit(member.syntax, pc.port.name, name)
             nets[name.symbol.name].connections.append(
@@ -407,7 +420,9 @@ class _Builder:
                     part=part,
                     expr=expr_span,
                     template=template,
-                    port_low=low if simple else None,
+                    port_low=piece.low if simple else None,
+                    whole=self._span(piece.expr) if template == "{}" else expr_span,
+                    sign_extended=piece.sign_extended,
                 )
             )
 
@@ -417,26 +432,26 @@ class _Builder:
 
         It can also set some of the bits to constants, which no connection is recorded for.
         """
-        def pieces(expr) -> list[tuple[str, ast.ValueExpressionBase | None, Part, int]]:
+        def pieces(expr) -> list[tuple[str, _Piece | None, Part, int]]:
             """The nets on one side; empty if there is anything else but constants."""
             if isinstance(expr, ast.Symbol):  # in `wire a = b;`
                 net = nets[expr.name]
                 return [(expr.name, None, net.whole, 0)] if net.type.packed else []
             if not expr.type.isIntegral:
                 return []
-            found: list[tuple[str, ast.ValueExpressionBase | None, Part, int]] = []
+            found: list[tuple[str, _Piece | None, Part, int]] = []
             assert isinstance(expr, ast.Expression)
-            for e, part, low in self._parts(expr):
-                if low is None:
+            for piece in self._parts(expr):
+                if piece.low is None:
                     return []
-                found.append((e.symbol.name, e, part, low))
+                found.append((piece.name.symbol.name, piece, piece.part, piece.low))
             covered = sum(part.width for _, _, part, _ in found) + self._constant_bits(expr)
             return found if covered == expr.type.bitWidth else []
 
         sources, targets = pieces(right), pieces(left)
         # A delay in a net's declaration applies to every `assign` to it.
         symbols = [left] if isinstance(left, ast.Symbol) else [
-            e.symbol for _, e, _, _ in targets if e is not None]
+            piece.name.symbol for _, piece, _, _ in targets if piece is not None]
         if any(isinstance(s, ast.NetSymbol) and s.delay is not None for s in symbols):
             return
         if not sources or not targets:
@@ -456,19 +471,19 @@ class _Builder:
         whole = statement  # one statement can have several, as in `assign a = b, c = d;`
         while not isinstance(whole, (syntax.ContinuousAssignSyntax, syntax.NetDeclarationSyntax)):
             whole = whole.parent
-        for source, expr, part, low in sources:
-            assert expr is not None
+        for source, piece, part, low in sources:
+            assert piece is not None
             name = f"(assign at {place})"
             count = 1
             while name in copies:
                 count += 1
                 name = f"(assign at {place}, net {count})"
-            span = expr.sourceRange
-            edit = Span(self._file(span.start, span.end), span.start.offset, span.end.offset)
-            copy = Copy(name, Connection(name, source, Direction.IN, part.width, part, edit), [],
+            edit = self._span(piece.name)
+            copy = Copy(name, Connection(name, source, Direction.IN, part.width, part, edit,
+                                         whole=self._span(piece.expr)), [],
                         whole.sourceRange.start.offset)
             nets[source].connections.append(copy.source)
-            self._connected.add(_key(expr))
+            self._connected.add(_key(piece.name))
             for target, _, to, at in targets:
                 here, there = Part(low, part.width), Part(at, to.width)
                 if here.overlaps(there):
@@ -479,23 +494,24 @@ class _Builder:
                     copy.targets.append((target, connection))
                     nets[target].connections.append(connection)
             copies[name] = copy
-        self._connected.update(_key(e) for _, e, _, _ in targets if e is not None)
+        self._connected.update(_key(p.name) for _, p, _, _ in targets if p is not None)
 
     def _is_net(self, expr) -> bool:
         return self._symbols.get(expr.symbol.name) is expr.symbol
 
-    def _parts(
-        self, expr, low: int | None = 0
-    ) -> Iterator[tuple[ast.ValueExpressionBase, Part, int | None]]:
+    def _span(self, expr) -> Span:
+        start, end = expr.sourceRange.start, expr.sourceRange.end
+        return Span(self._file(start, end), start.offset, end.offset)
+
+    def _parts(self, expr, low: int | None = 0, extended: bool = False) -> Iterator[_Piece]:
         """The nets, or parts of nets, that an expression joins together.
 
-        Each comes with its lowest bit in the expression, or None if it is there more than
-        once or not in full. Anything that computes a value is logic, which `_other_uses`
-        records.
+        Anything that computes a value is logic, which `_other_uses` records.
         """
         if expr.kind == ast.ExpressionKind.Conversion:
-            whole = expr.operand.type.bitWidth <= expr.type.bitWidth
-            yield from self._parts(expr.operand, low if whole else None)
+            before, after = expr.operand.type.bitWidth, expr.type.bitWidth
+            yield from self._parts(expr.operand, low if before <= after else None,
+                                   extended or before < after)
         elif expr.kind == ast.ExpressionKind.Concatenation:
             at = sum(operand.type.bitWidth for operand in expr.operands)
             for operand in expr.operands:
@@ -504,7 +520,7 @@ class _Builder:
         elif expr.kind == ast.ExpressionKind.Replication:
             yield from self._parts(expr.concat, None)
         elif found := self._part(expr):
-            yield *found, low
+            yield _Piece(expr, *found, low, extended and expr.type.isSigned)
 
     def _constant_bits(self, expr) -> int:
         """How many bits of a concatenation are constants."""

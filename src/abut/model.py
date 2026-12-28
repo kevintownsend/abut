@@ -66,6 +66,9 @@ class Connection:
     template: str = "{}"
     # The lowest bit of the port that `part` connects to, or None if that is not simple.
     port_low: int | None = 0
+    # The name with its selects, or the same as `expr` if there is no name to replace.
+    whole: Span = Span(None, 0, 0)
+    sign_extended: bool = False  # to a wider port, which a concatenation would not be
 
 
 @dataclass
