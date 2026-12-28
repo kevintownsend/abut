@@ -3,6 +3,8 @@
 # The same as ASAP7's own map, except that pins are also written as drawn metal
 # (datatype 0), not only as pin markers (datatype 251). The blocks connect through
 # their touching pins, so without this the GDS has a gap at each shared edge.
+#
+# See THIRD_PARTY_LICENSES for where the layer numbers come from.
 DIEAREA ALL 235 0
 
 M1 NET,SPNET,VIA,PIN,LEFPIN 19 0

@@ -38,6 +38,7 @@ See [DRC](#drc).
 | `drc.mk` | Workarounds for DRC violations |
 | `layers.map` | GDS layers, with pins drawn as metal |
 | `constraint.sdc` | Timing constraints |
+| `THIRD_PARTY_LICENSES` | What comes from ORFS and ASAP7, and their licenses |
 
 ## Running it
 

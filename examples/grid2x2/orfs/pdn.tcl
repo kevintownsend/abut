@@ -1,6 +1,7 @@
-# Power grid for the top and the blocks. The same structure as ORFS's
-# BLOCKS_grid_strategy.tcl and BLOCK_grid_strategy.tcl for ASAP7, with changes
-# for DRC:
+# Power grid for the top and the blocks. Modified from ORFS's
+# BLOCKS_grid_strategy.tcl and BLOCK_grid_strategy.tcl for ASAP7, which are
+# Copyright (c) 2018-2023, The Regents of the University of California, under the
+# BSD 3-Clause License in THIRD_PARTY_LICENSES. The changes are for DRC:
 #
 #   - Vias between wide straps are bars as wide as the strap, as the design rules
 #     ask, not arrays of square cuts. The technology LEF has them for one strap
