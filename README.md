@@ -84,3 +84,9 @@ python3 -m venv .venv
 If [Verilator](https://verilator.org) 5 and a C++ compiler are installed, the tests also
 lint the routed RTL and check that it simulates like the original; without Verilator
 those tests are skipped.
+
+## License
+
+`abut` is under the [Apache License 2.0](LICENSE). Some files of the OpenROAD-flow-scripts
+example are based on other projects, under the BSD 3-Clause License; see
+[THIRD_PARTY_LICENSES](examples/grid2x2/orfs/THIRD_PARTY_LICENSES).
