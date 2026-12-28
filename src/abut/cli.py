@@ -113,6 +113,10 @@ def _report(plan: Plan, repeated: list[str]) -> None:
             continue
         print(f"  feedthrough in {ft.instance} ({ft.module}): {ft.in_port} -> {ft.out_port}, "
               f"{ft.width} bit(s)" + (f", {ft.registers} register(s)" if ft.registers else ""))
+    for split in plan.splits:
+        if split.left:
+            print(f"  {split.reader}: {', '.join(split.left)} "
+                  f"{'has' if len(split.left) == 1 else 'have'} no route")
     for module in repeated:
         layouts = [x for x in plan.layouts if x.module == module]
         count = sum(len(x.instances) for x in layouts)

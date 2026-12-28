@@ -7,10 +7,10 @@ not be next to the driver.
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from .hierarchy import FlatConnection, entries, flatten, origins
-from .model import PORT, Connection, Design, Direction
+from .hierarchy import FlatConnection, entries, flatten, holder, origins
+from .model import PORT, Connection, Design, Direction, Net
 from .parts import Part
-from .planner import Plan, Signal, signal_of, unroutable_reason
+from .planner import Plan, Signal, signal_of, split_problem, unroutable_reason
 
 
 @dataclass(frozen=True)
@@ -53,11 +53,12 @@ def notes(design: Design, ports: bool = False) -> list[str]:
         reason = unroutable_reason(signal)
         if reason:
             result.append(f"{signal} cannot take a feedthrough: it {reason}")
-        elif sink.instance != PORT and not signal.part.covers(sink.part):
+        elif sink.instance != PORT and not signal.part.covers(sink.part) and (
+                problem := split_problem(*_unflattened(sink))):
             whole = signal_of(signal.net, sink.part)
             result.append(
                 f"{signal} cannot take a feedthrough to {sink.instance}, which reads it as part "
-                f"of `{whole}`: not all of that has the same driver"
+                f"of `{whole}`: abut cannot split that, because it {problem}"
             )
         elif signal.other_reads:
             result.append(f"{signal} is also read at {', '.join(signal.other_reads)}")
@@ -87,30 +88,39 @@ def notes(design: Design, ports: bool = False) -> list[str]:
     return list(dict.fromkeys(result))
 
 
+def _unflattened(connection: Connection) -> tuple[Net, Connection]:
+    """A connection of a flattened net as it is in its module, with its net there."""
+    assert isinstance(connection, FlatConnection)
+    return holder(connection.scope, connection.source), connection.source
+
+
 def _wide_entries(design: Design, ports: bool) -> list[str]:
     """Ports of opened wrappers that take more bits than a block inside reads.
 
-    A route for only those bits can go through blocks inside the wrapper, but not outside it,
-    where the connection to the port would have to be split.
+    A route for only those bits can go through blocks inside the wrapper, but outside it the
+    connection to the port has to be split. This finds those that cannot be.
     """
     found: dict[tuple[str, str], str] = {}  # one for each port, however many parts it has
     for signal, _, sink in _pairs(design, ports):
-        assert isinstance(sink, FlatConnection)
         if unroutable_reason(signal) or not signal.part.overlaps(sink.part):
             continue
         bits = signal.part.common(sink.part)
-        inner = next(n for n in sink.scope.nets.values()
-                     if any(c is sink.source for c in n.connections))
+        inner, _ = _unflattened(sink)
+        assert isinstance(sink, FlatConnection)
         for scope, outer, part in entries(
                 sink.scope, inner, Part(bits.low - sink.shift, bits.width)):
             if part.covers(outer.part) or (outer.instance, outer.port) in found:
                 continue
-            net = next(n for n in scope.nets.values() if any(c is outer for c in n.connections))
+            net = holder(scope, outer)
+            problem = split_problem(net, outer)
+            if problem is None:
+                continue
             tops = origins(scope, net, outer.part)
             whole = signal_of(tops[0].net, tops[0].part) if len(tops) == 1 else None
             text = (f"{outer.instance}.{outer.port} takes more than {signal}, which "
                     f"{sink.instance} reads, so a route for {signal} alone can only go through "
-                    f"blocks inside {outer.instance}")
+                    f"blocks inside {outer.instance}; abut cannot split the connection, because it "
+                    f"{problem}")
             if whole is not None:
                 name = tops[0].scope.qualified(str(whole))
                 flat = signal_of(design.nets[tops[0].scope.qualified(tops[0].net.name)],

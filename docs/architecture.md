@@ -99,8 +99,8 @@ via = ["u_b"]
 ```
 
 - The feedthrough is only as wide as the part. It is named after it: `ft_bus_7_0_in`.
-- The route moves every connection that reads only bits of that part, such as
-  `bus[3:0]`. `abut` stops if a sink's connection reads other bits too.
+- The route moves every connection that reads bits of that part, such as `bus[3:0]`. If one
+  reads other bits too, it is split ([see below](#ports-that-read-bits-from-several-drivers)).
 - The new net has the type of the original, and sinks keep their selects: `bus[3:0]`
   becomes `bus__ft_u_b[3:0]`. The other bits of the new net are unused, which some lint
   tools report. Verilator can filter these warnings by name, without hiding bits that are
@@ -116,6 +116,28 @@ via = ["u_b"]
 
 `parts.py` compares parts by their bits, so `bus[W-1:0]` in the RTL matches `bus[7:0]` in
 the routes file when `W` is 8.
+
+## Ports that read bits from several drivers
+
+If a route carries only some of the bits that a connection reads, the connection becomes a
+concatenation ([decision 0012](decisions/0012-split-connections.md)). With `alerts[1]` routed
+through `u_f`:
+
+```systemverilog
+handler u_h (.alerts({alerts[2], alerts__ft_u_f[1], alerts[0]}));    // was .alerts(alerts)
+```
+
+- Bits without a route stay on the original net. `abut plan` lists them, as in
+  `u_h.alerts: alerts[0], alerts[2] have no route`, so that a forgotten part of a bus shows.
+- Several routes can go to one port, if they carry different bits.
+- Neighboring bits on the same net stay together. If the line gets too long, each piece has a
+  line of its own.
+- This also applies to connections to wrappers and to plain assigns.
+- The selects have numbers, also where the original had parameters. The output is only right
+  for the parameters that `abut` saw, as for the widths of the feedthroughs.
+
+`_split_connections` in the planner puts the routes of a connection together after all nets are
+planned, and the rewriter replaces the whole connection.
 
 ## Enums
 
@@ -188,9 +210,8 @@ via = ["u_cl.u_l", "u_cl.u_r"]
 - A net has the name it has where it is highest. One that stays in the wrapper is written
   `u_cl.q`.
 - A wrapper's port can take more bits than the route carries, such as a whole struct when the
-  route is for `req.state`. The connection to it then has to stay as it is, so the route can go
-  through blocks in the wrapper, but not through one outside it on the way there. `abut nets
-  --open` notes such ports.
+  route is for `req.state`. The connection to it stays as it is if the route only goes through
+  blocks in the wrapper, and is split if it goes through one outside it on the way there.
 - Blocks in the wrapper that read the net, and are on no route, get it where it enters. The
   report lists them if that is after another block.
 - A net leaves the wrapper that drives it by one port. If a route takes it through another
@@ -246,9 +267,11 @@ Each of these stops with an error that names the limit, not wrong output.
   wrapper cannot be routed through a block outside it.
 - Logic in a port connection, such as `.p(a & b)` or `.p(bus[i])`, stays on the original
   net. Interfaces are rejected.
-- All bits of a route must come from one port, and each connection that a route moves must read
-  only bits of the route. A bus that two blocks drive cannot be routed to a sink that reads all
-  of it as `.p(bus)`; connect it as `.p({bus[15:8], bus[7:0]})` to route each half.
+- All bits of a route must come from one port. If a route carries only some bits of a
+  connection, `abut` cannot split it if it is an unpacked array or struct, a signed net on a
+  wider port, or an enum inside another type.
+- If a route leaves the wrapper that drives its net after another block, or goes to an output
+  port, no other route can have only some of the same bits.
 - What is routed must have a packed type, such as a vector, an enum or a packed struct. Whole
   unpacked structs and arrays, and `real`, are rejected.
 - `abut` must be able to repeat a routed net's declaration. It cannot if a struct is

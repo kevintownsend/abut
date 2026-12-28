@@ -1,6 +1,6 @@
 # 0007: Slices, struct fields and other parts of nets
 
-- **Status:** Accepted
+- **Status:** Accepted, changed in part by [0012](0012-split-connections.md)
 - **Date:** 2026-12-25
 
 ## Context

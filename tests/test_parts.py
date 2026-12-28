@@ -232,7 +232,6 @@ def test_block_can_read_other_bits_than_it_passes_on(design, tmp_path):
     ([{"net": "bus[16:0]", "via": ["u_f"]}], "no such part"),
     ([{"net": "bus[W:0]", "via": ["u_f"]}], "is not in the top module"),
     ([{"net": "but[7:0]", "via": ["u_f"]}], "`but` is not in the top module"),
-    ([{"net": "bus[2:0]", "via": ["u_f"]}], r"u_a.i also reads other bits, as `bus\[3:0\]`"),
     ([{"net": "bus[3:0]", "via": ["u_f"], "to": ["u_b"]}], "no sink on u_b"),
     ([{"net": "bus[3:0]", "via": ["u_f"]}, {"net": "bus[7:0]", "via": ["u_g"]}],
      r"another route already goes to u_a.i"),
@@ -381,8 +380,7 @@ def test_nets_lists_parts(design, capsys, tmp_path):
         ["bus[15:12]", "4", "u_hi", "u_b", "-"],
         ["bus[15:8]", "8", "u_hi", "u_w", "-"],
     ]
-    assert "note: bus[7:0] cannot take a feedthrough to u_w, which reads it as part of `bus`" in out
-    assert "note: bus[3:0]" not in out
+    assert "note:" not in out
 
 
 @pytest.mark.parametrize(("type_", "select", "expected"), [
@@ -408,8 +406,7 @@ def test_sink_that_reads_a_bus_with_two_drivers(design, tmp_path):
     body = BUS + "    w u_w (.i(CONNECTED));\n"
     entry = {"net": "bus[7:0]", "via": ["u_f"], "to": ["u_w"]}
     ports = {"w": "input logic [15:0] i", **BUS_PORTS}
-    error(design(body.replace("CONNECTED", "bus"), **ports), routes(entry), tmp_path,
-          "u_w.i also reads other bits, as `bus`")
-    sources = design(body.replace("CONNECTED", "{bus[15:8], bus[7:0]}"), **ports)
-    _, written, _ = route_to(sources, routes(entry), tmp_path / "out")
-    assert ".i({bus[15:8], bus__ft_u_f[7:0]})" in top_text(written)
+    for connected in "bus", "{bus[15:8], bus[7:0]}":
+        sources = design(body.replace("CONNECTED", connected), **ports)
+        _, written, _ = route_to(sources, routes(entry), tmp_path / "out")
+        assert ".i({bus[15:8], bus__ft_u_f[7:0]})" in top_text(written)
