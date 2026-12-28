@@ -34,6 +34,8 @@ To update it, add `--force-reinstall`, because pip does not replace an `abut` wi
 version number otherwise. To stay on one version, add `@` and a commit to the end of the
 address.
 
+If you build with Bazel, there is [a rule](docs/bazel.md) instead.
+
 ## Quick start
 
 Try it on the example in this repository, with `abut` on your `PATH`:

@@ -45,6 +45,24 @@ jobs:
       - run: python -m pip install -e '.[dev]'
       - run: python -m pytest --ignore=tests/test_verilator.py
 
+  bazel:
+    name: Bazel ${{ matrix.bazel }}
+    runs-on: ubuntu-26.04  # it has Bazelisk
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        bazel: ["8.x", "9.x"]
+    env:
+      USE_BAZEL_VERSION: ${{ matrix.bazel }}
+    steps:
+      - uses: actions/checkout@v7
+      # The example is a project of its own, which uses the rule as others do.
+      - run: bazelisk test //...
+        working-directory: examples/bazel
+      - run: bazelisk run @abut -- nets -r routes.toml -D ACTIVE_LOW_RESET rtl/*.sv
+        working-directory: examples/bazel
+
   verilator:
     name: Verilator
     runs-on: ubuntu-26.04  # its apt package is Verilator 5.032

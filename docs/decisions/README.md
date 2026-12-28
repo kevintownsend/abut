@@ -6,7 +6,7 @@ per decision, so that the reasoning behind them is not lost.
 ## Adding a decision
 
 1. Copy [`template.md`](template.md) to `NNNN-short-title.md`, using the next
-   free number (for example `0014-pin-placement.md`).
+   free number (for example `0015-pin-placement.md`).
 2. Fill it in and set its status to `Proposed`.
 3. When it is agreed, set the status to `Accepted`.
 
@@ -31,3 +31,4 @@ the rest still holds.
 | [0011](0011-plain-assigns.md) | Nets joined by plain assigns | Accepted |
 | [0012](0012-split-connections.md) | Ports that read bits from several drivers | Accepted |
 | [0013](0013-python-3-11.md) | Support Python 3.11 and later | Accepted |
+| [0014](0014-bazel-rule.md) | A Bazel rule | Accepted |

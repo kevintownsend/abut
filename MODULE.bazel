@@ -1,0 +1,22 @@
+"""Bazel rules for abut. See docs/bazel.md."""
+
+module(
+    name = "abut",
+    bazel_compatibility = [">=8.0.0"],
+)
+
+bazel_dep(name = "rules_python", version = "2.5.2")
+bazel_dep(name = "rules_verilog", version = "1.5.0")
+
+# abut runs with this Python whatever the rest of the build uses, so that the packages in
+# requirements_lock.txt always fit.
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+python.toolchain(python_version = "3.13")
+
+pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")
+pip.parse(
+    hub_name = "abut_pip",
+    python_version = "3.13",
+    requirements_lock = "//bazel:requirements_lock.txt",
+)
+use_repo(pip, "abut_pip")
