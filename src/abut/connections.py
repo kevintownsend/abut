@@ -22,17 +22,29 @@ class BlockConnection:
     via: tuple[str, ...]  # the blocks its route passes through, if it has one
 
 
+Pair = tuple[Signal, Connection, Connection]  # what is connected, its driver and its sink
+
+
+@dataclass(frozen=True)
+class Alias:
+    """Another name for a net that is listed."""
+
+    listed: Signal
+    other: Signal
+    driver: str
+
+
 def block_connections(design: Design, plan: Plan | None = None,
                       ports: bool = False) -> list[BlockConnection]:
     """Every pair of blocks where one drives a net that the other reads.
 
     With `ports`, the top module's own ports count as a block. An opened wrapper does not:
-    the blocks inside it do. The result is sorted by blocks, so that connections between the
-    same two are together.
+    the blocks inside it do. A net with several names is listed under one of them. The result
+    is sorted by blocks, so that connections between the same two are together.
     """
     design = flatten(design)
     found = set()
-    for signal, driver, sink in _pairs(design, ports):
+    for signal, driver, sink in _named_once(design, ports)[0]:
         part = driver.part.common(sink.part)
         # Different ways for some of the bits are left out, as nothing goes that way in full.
         ways = {j.via for j in plan.journeys_to(sink, part)} if plan else {()}
@@ -49,7 +61,8 @@ def notes(design: Design, ports: bool = False) -> list[str]:
     design = flatten(design)
     result = []
     noted: set[tuple[str, str]] = set()  # the other reads that a note on a listed net gives
-    for signal, _, sink in _pairs(design, ports):
+    pairs, aliases = _named_once(design, ports)
+    for signal, _, sink in pairs:
         reason = unroutable_reason(signal)
         if reason:
             result.append(f"{signal} cannot take a feedthrough: it {reason}")
@@ -62,9 +75,12 @@ def notes(design: Design, ports: bool = False) -> list[str]:
             )
         elif signal.other_reads:
             result.append(f"{signal} is also read at {', '.join(signal.other_reads)}")
-            noted.update((signal.net.name, place) for place in signal.other_reads)
+            noted.update((name, place) for place in signal.other_reads
+                         for name in [signal.net.name, *(a.other.net.name for a in aliases
+                                                         if a.listed.net is signal.net)])
 
-    result += _wide_entries(design, ports)
+    result += _alias_notes(aliases)
+    result += _wide_entries(design, pairs)
     for net in design.nets.values():
         for driver in net.drivers:
             if driver.instance == PORT and not ports:
@@ -94,14 +110,14 @@ def _unflattened(connection: Connection) -> tuple[Net, Connection]:
     return holder(connection.scope, connection.source), connection.source
 
 
-def _wide_entries(design: Design, ports: bool) -> list[str]:
+def _wide_entries(design: Design, pairs: list[Pair]) -> list[str]:
     """Ports of opened wrappers that take more bits than a block inside reads.
 
     A route for only those bits can go through blocks inside the wrapper, but outside it the
     connection to the port has to be split. This finds those that cannot be.
     """
     found: dict[tuple[str, str], str] = {}  # one for each port, however many parts it has
-    for signal, _, sink in _pairs(design, ports):
+    for signal, _, sink in pairs:
         if unroutable_reason(signal) or not signal.part.overlaps(sink.part):
             continue
         bits = signal.part.common(sink.part)
@@ -140,7 +156,75 @@ def _joined_by_inouts(connections: list[Connection]) -> list[str]:
     ))
 
 
-def _pairs(design: Design, ports: bool) -> Iterator[tuple[Signal, Connection, Connection]]:
+def _alias_notes(aliases: list[Alias]) -> list[str]:
+    """One note for each two names of a net, however many parts of it have both."""
+    found: dict[tuple[str, str, str], list[Alias]] = {}
+    for alias in aliases:
+        found.setdefault((alias.listed.net.name, alias.other.net.name, alias.driver),
+                         []).append(alias)
+    result = []
+    for (listed, other, driver), same in found.items():
+        names = {(str(a.listed), str(a.other)) for a in same}
+        if len(names) == 1:
+            text = f"{same[0].listed} from {driver} is also called {same[0].other}"
+        else:
+            text = f"parts of {listed} from {driver} are also in {other}"
+        result.append(f"{text}; blocks reached by both names are listed under {listed}, "
+                      "and a route to them can use either name")
+    return result
+
+
+def _named_once(design: Design, ports: bool) -> tuple[list[Pair], list[Alias]]:
+    """The pairs, without those that are another one under another name of the net.
+
+    A net gets two names if it leaves a wrapper by two ports. The blocks inside that read it
+    are then sinks of both nets. Of the two, this keeps the name with more of the driver's
+    bits, or else the one that more blocks read.
+    """
+    pairs = list(_pairs(design, ports))
+    def bits(pair: Pair) -> Part:
+        """What the sink reads from the driver, as bits of the net in the sink's module."""
+        _, driver, sink = pair
+        assert isinstance(sink, FlatConnection)
+        common = driver.part.common(sink.part)
+        return Part(common.low - sink.shift, common.width)
+
+    readers: dict[str, set[str]] = {}
+    widest: dict[tuple[str, str], int] = {}
+    for pair in pairs:
+        signal, driver, sink = pair
+        if sink.instance != PORT:  # so that the choice is the same with and without `ports`
+            readers.setdefault(signal.net.name, set()).add(sink.instance)
+            key = signal.net.name, driver.instance
+            widest[key] = max(widest.get(key, 0), bits(pair).width)
+
+    def rank(i: int) -> tuple[int, int, int]:
+        signal, driver, _ = pairs[i]
+        return (-bits(pairs[i]).width,  # first of all, as it can cover the others
+                -widest.get((signal.net.name, driver.instance), 0),
+                -len(readers.get(signal.net.name, ())))
+
+    kept: dict[tuple[int, int], list[int]] = {}
+    aliases = {}
+    for i in sorted(range(len(pairs)), key=rank):
+        signal, driver, sink = pairs[i]
+        assert isinstance(driver, FlatConnection) and isinstance(sink, FlatConnection)
+        same = kept.setdefault((id(driver.source), id(sink.source)), [])
+        first = next((k for k in same if bits(pairs[k]).covers(bits(pairs[i]))), None)
+        if first is None:
+            same.append(i)
+            continue
+        listed, _, listed_sink = pairs[first]
+        assert isinstance(listed_sink, FlatConnection)
+        here = bits(pairs[i])
+        name = signal_of(listed.net, Part(here.low + listed_sink.shift, here.width)) or listed
+        if str(name) != str(signal):
+            aliases[i] = Alias(name, signal, driver.instance)
+    listed_pairs = sorted(i for same in kept.values() for i in same)
+    return [pairs[i] for i in listed_pairs], [aliases[i] for i in sorted(aliases)]
+
+
+def _pairs(design: Design, ports: bool) -> Iterator[Pair]:
     """Every driver and sink on different blocks, and the bits between them."""
     for net in design.nets.values():
         for driver in net.drivers:

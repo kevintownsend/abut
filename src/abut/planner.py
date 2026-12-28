@@ -756,7 +756,10 @@ class _Router:
         places = ", ".join(reads)
         elsewhere = (f"is read at {places}, which abut cannot reroute; only port connections of "
                      f"instances directly in {inner} are supported")
-        if not sinks and not scope.path:
+        # Its only readers can be in the wrapper that drives it.
+        inside = [name for leg in legs for name in [*leg.via, *leg.to]
+                  if name.startswith(f"{driver}.")]
+        if not sinks and not scope.path and not inside:
             self.fail(" has no sinks to route to" + (f": it {elsewhere}" if reads else ""))
         self.not_rerouted += reads
         result = []

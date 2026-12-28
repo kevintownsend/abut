@@ -54,6 +54,8 @@ class RandomDesign:
         self.halves = {(s, r): self.random.choice((0, 2))
                        for s, readers in self.readers.items() for r in readers
                        if self.random.random() < 0.3}
+        # Nets that leave every wrapper around their driver, also if nothing outside reads them.
+        self.exported = {b for b in self.blocks if self.random.random() < 0.2}
         self.enums = {b for b in self.blocks if self.random.random() < 0.4}
         self.text = "typedef enum logic [3:0] {ZERO, ONE} e_t;\n"
         self.text += "\n".join(self._module(path) for path in ["", *self.wrappers])
@@ -84,7 +86,8 @@ class RandomDesign:
         found = []
         for source, readers in self.readers.items():
             if within(source):
-                if path in self.blocks or not all(map(within, readers)):
+                if (path in self.blocks or source in self.exported
+                        or not all(map(within, readers))):
                     found.append((source, "output"))
             elif any(map(within, readers)):
                 found.append((source, "input"))

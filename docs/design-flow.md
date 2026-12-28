@@ -104,6 +104,16 @@ with `--open`, such as `--open cluster`. The list then has the blocks inside it,
 A plain `assign b = a;`, which some tools that generate top modules write, only gives a net
 a second name. `abut` follows it, and lists the connection under the driver's name, `a`.
 
+A net that leaves an opened wrapper by two ports has two names in the top module. Blocks in the
+wrapper that read it are listed under one of them, and a note gives the other:
+
+```text
+note: b from u_cl.u_s is also called a; blocks reached by both names are listed under b, and a route to them can use either name
+```
+
+Use one name for all of them: two names for one path give a block two feedthroughs. A block
+outside the wrapper has only the name it is listed under.
+
 It does not follow a net through any other logic in the top module, such as
 `assign b = ~a;`. It says so below the list:
 
