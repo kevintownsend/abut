@@ -5,6 +5,8 @@ two ways of writing the same bits compare equal. A `NetType` translates between
 bits and SystemVerilog selects such as `[7:0]` or `.data[3]`.
 """
 
+from __future__ import annotations
+
 import itertools
 import re
 from dataclasses import dataclass

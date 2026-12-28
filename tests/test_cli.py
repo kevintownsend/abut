@@ -2,6 +2,7 @@
 
 import pytest
 
+from abut import __version__
 from abut.cli import main
 from conftest import EMPTY, EXAMPLES, SINK, SOURCE
 
@@ -33,6 +34,13 @@ def test_openroad_flow_scripts_call(tmp_path):
                  "--out-dir", str(out), "--", *map(str, sources)]) == 0
     assert sorted(p.name for p in out.iterdir()) == [p.name for p in sources]
     assert "ft_a_to_d_in" in (out / "b.sv").read_text()
+
+
+def test_version(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--version"])
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().out == f"abut {__version__}\n"
 
 
 def test_include_dirs(tmp_path, write_sv, routes_file, capsys):

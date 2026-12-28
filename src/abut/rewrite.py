@@ -94,7 +94,8 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
                 in_port, out_port = feedthrough_ports(feedthrough)
                 ft = used.get((name, feedthrough))
                 if layout.own_ports[feedthrough] is None:
-                    conns.append(f".{in_port}({ft.in_net if ft else "'0"})")
+                    in_net = ft.in_net if ft else "'0"
+                    conns.append(f".{in_port}({in_net})")
                 out_net = ft.out_net if ft else ""
                 if ft and ft.to_enum:  # a concatenation takes plain bits, and needs no type name
                     out_net = f"{{{out_net}}}"
