@@ -3,7 +3,7 @@
 Until version 1.0, a new minor version (0.2, 0.3) may change the routes file or the command
 line. Such changes are listed here.
 
-## 0.1.0 (not released yet)
+## 0.1.0 (2026-12-28)
 
 The first release.
 
