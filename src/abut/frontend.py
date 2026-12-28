@@ -10,6 +10,7 @@ from collections import Counter
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from pyslang import Bag, DiagnosticEngine, SourceManager, ast, parsing, syntax
 
@@ -91,8 +92,11 @@ def load_design(
         found = ", ".join(sorted(tops)) or "none"
         raise AbutError(f"top module '{top}' not found (top modules found: {found})")
 
+    counts = _count_instances(tops[top])
+    reaching = _reaching_names(compilation, tops[top])
+
     def build(symbol, path: str, parent: Design | None) -> Design:
-        builder = _Builder(compilation, files, tops[top], path)
+        builder = _Builder(compilation, files, tops[top], path, counts, reaching)
         design = builder.build(symbol)
         design.parent = parent
         for inst in design.instances.values():
@@ -102,7 +106,7 @@ def load_design(
         return design
 
     design = build(tops[top], "", None)
-    design.other_users = _other_users(compilation, {top, *_count_instances(tops[top])})
+    design.other_users = _other_users(compilation, {top, *counts})
     opened = {scope.top for scope in design.scopes()} - {design.top}
     for name in open_modules:
         if name not in opened:
@@ -132,6 +136,21 @@ def _count_instances(top) -> Counter:
 
     walk(top.body)
     return counts
+
+
+def _reaching_names(compilation: ast.Compilation, top) -> list[ast.Expression] | None:
+    """The names that may refer to a net of a module from inside the blocks in it.
+
+    These are the hierarchical names. None if there may be others: a module that is declared
+    inside another one can use the nets of the outer one by their plain names.
+    """
+    for definition in compilation.getDefinitions():
+        parent = definition.syntax.parent if definition.syntax is not None else None
+        if parent is not None and not isinstance(parent, syntax.CompilationUnitSyntax):
+            return None
+    found: list[ast.Expression] = []
+    top.visit(lookup_table={ast.ExpressionKind.HierarchicalValue: found.append})
+    return found
 
 
 def _other_users(compilation: ast.Compilation, used: set[str]) -> dict[str, list[str]]:
@@ -169,16 +188,24 @@ class _Piece:
 class _Builder:
     """Builds the model of one module: the top module, or a wrapper in it."""
 
-    def __init__(self, compilation: ast.Compilation, files: list[Path], root, path: str):
+    def __init__(self, compilation: ast.Compilation, files: list[Path], root, path: str,
+                 counts: Counter, reaching: list[ast.Expression] | None):
         self.compilation = compilation
         self.root = root  # the top module's instance
         self.path = path
+        self.counts = counts  # from `_count_instances`
+        self.reaching = reaching  # from `_reaching_names`
         self.children: dict[str, ast.Symbol] = {}  # the pyslang symbol of each instance
         self.sm = compilation.sourceManager
         self.files = files
         # pyslang may report a file under a different spelling of its path;
         # always hand back the path the caller gave.
         self._by_resolved = {f.resolve(): f for f in files}
+        self._by_reported: dict[str, Path | None] = {}  # the same, by the path pyslang reports
+        self._texts: dict[Path, bytes] = {}
+        self._port_types: dict[tuple, Any] = {}  # from `_port_types`, for the lists seen so far
+        # The connections in the text of each instance, by port; `.*` is under "*".
+        self._written: dict[tuple, dict[str, Any]] = {}
         self._symbols: dict[str, ast.Symbol] = {}  # the pyslang symbol of each net
         self._connected: set[tuple] = set()  # the names that are in a net's `connections`
 
@@ -190,7 +217,6 @@ class _Builder:
         return self.path or "the top module"
 
     def build(self, top) -> Design:
-        counts = _count_instances(self.root)
         # To evaluate the bounds of selects, which may use parameters.
         self._context = ast.EvalContext(ast.ASTContext(top.body, ast.LookupLocation.max))
 
@@ -243,7 +269,7 @@ class _Builder:
 
             definition = member.definition
             if definition.name not in modules:
-                modules[definition.name] = self._module(definition, counts[definition.name])
+                modules[definition.name] = self._module(definition, self.counts[definition.name])
 
             for pc in member.portConnections:
                 self._connection(member, pc, nets)
@@ -251,7 +277,7 @@ class _Builder:
         copies: dict[str, Copy] = {}
         for left, right, statement in assigns:
             self._copy(left, right, statement, nets, copies)
-        self._other_uses(nets)
+        self._other_uses(top.body, nets)
 
         if first_instance is None:
             if self.path:
@@ -262,7 +288,7 @@ class _Builder:
         decl_insert = 0
         if top_file is not None:
             # New declarations go on their own line, just before the first instance.
-            text = top_file.read_bytes()
+            text = self._text(top_file)
             decl_insert = text.rfind(b"\n", 0, first_instance.offset) + 1
             header = top.definition.syntax.header.sourceRange.end
             if self._file(header) == top_file and decl_insert < header.offset:
@@ -364,13 +390,13 @@ class _Builder:
         start, end = statement.sourceRange.start, statement.sourceRange.end
         file = self._file(start, end)
         type_ = dimensions = None
-        type_node = _declared_type(statement)
+        type_node = self._declared_type(statement)
         # The type or a dimension alone can come from a macro, as in "wire `REQ n;".
         pieces = [n for n in (type_node, *s.dimensions) if n is not None and str(n).strip()]
         ranges = [n.sourceRange for n in pieces]
         if type_node is not None and file is not None and all(
                 self._file(r.start, r.end) == file for r in ranges):
-            text = file.read_bytes()
+            text = self._text(file)
 
             def source(node) -> str:
                 return text[node.sourceRange.start.offset : node.sourceRange.end.offset].decode()
@@ -574,23 +600,24 @@ class _Builder:
         def span(start, end) -> Span:
             return Span(self._file(start, end), start.offset, end.offset)
 
-        wildcard = False
-        for c in syntax.connections:
-            kind = type(c).__name__
-            if kind == "WildcardPortConnectionSyntax":
-                wildcard = True
-            elif kind == "NamedPortConnectionSyntax" and c.name.valueText == port:
-                if not c.openParen:
-                    end = c.name.range.end
-                    return span(end, end), "({})"
-                wildcard = False
-                break
-        if wildcard:
-            close = syntax.closeParen.location
+        close = syntax.closeParen.location
+        key = close.buffer, close.offset
+        if key not in self._written:  # once for each instance, as it can have many ports
+            self._written[key] = {
+                "*" if type(c).__name__ == "WildcardPortConnectionSyntax" else c.name.valueText: c
+                for c in syntax.connections
+                if type(c).__name__ in ("WildcardPortConnectionSyntax",
+                                        "NamedPortConnectionSyntax")}
+        written = self._written[key]
+        if port in written:
+            if not written[port].openParen:
+                end = written[port].name.range.end
+                return span(end, end), "({})"
+        elif "*" in written:
             return span(close, close), f", .{port}({{}})"
         return span(target.sourceRange.start, target.sourceRange.end), "{}"
 
-    def _other_uses(self, nets: dict[str, Net]) -> None:
+    def _other_uses(self, body, nets: dict[str, Net]) -> None:
         """Record every use of a net that is not one of its `connections`."""
         driven: set[tuple] = set()
         parts: dict[tuple, Part] = {}  # for names inside a select with constant bounds
@@ -615,12 +642,38 @@ class _Builder:
             if use not in uses:  # a generate loop repeats the same text
                 uses.append(use)
 
-        # From the top, because a hierarchical name can use a net from anywhere.
-        self.root.visit(lookup_table={
+        visitors: dict[Any, Any] = {
             ast.ExpressionKind.Assignment: on_assignment,
             **dict.fromkeys(_SELECTS, on_select),
             **dict.fromkeys(_REFERENCES, on_reference),
-        })
+        }
+        if self.reaching is None or any(self._is_net(e) for e in self.reaching):
+            self.root.visit(lookup_table=visitors)  # the names can be anywhere
+            return
+        # Most of a design is inside the blocks, and none of it uses these nets.
+        visitors[ast.SymbolKind.InstanceBody] = lambda _: ast.VisitAction.Skip
+        for member in body:
+            member.visit(lookup_table=visitors)
+
+    def _declared_type(self, statement):
+        """The syntax of the type in a net's or a port's declaration, or None if there is none."""
+        kind = type(statement).__name__
+        if kind in _DECLARATIONS:
+            return statement.type
+        if kind == "PortDeclarationSyntax":
+            return getattr(statement.header, "dataType", None)
+        if kind != "ImplicitAnsiPortSyntax":
+            return None
+        start = statement.sourceRange.start
+        key = start.buffer, start.offset
+        if key not in self._port_types:  # find those of the whole list, as it can be long
+            self._port_types.update(_port_types(statement.parent))
+        return self._port_types[key]
+
+    def _text(self, file: Path) -> bytes:
+        if file not in self._texts:
+            self._texts[file] = file.read_bytes()
+        return self._texts[file]
 
     def _place(self, location) -> str:
         location = self.sm.getFullyExpandedLoc(location)
@@ -636,29 +689,27 @@ class _Builder:
         for location in locations:
             if self.sm.isMacroLoc(location):
                 return None
-            path = Path(self.sm.getFileName(location))
-            found.add(self._by_resolved.get(path.resolve()))
+            name = self.sm.getFileName(location)
+            if name not in self._by_reported:
+                self._by_reported[name] = self._by_resolved.get(Path(name).resolve())
+            found.add(self._by_reported[name])
         return found.pop() if len(found) == 1 else None
 
 
-def _declared_type(statement):
-    """The syntax of the type in a net's or a port's declaration, or None if there is none."""
-    kind = type(statement).__name__
-    if kind in _DECLARATIONS:
-        return statement.type
-    if kind == "PortDeclarationSyntax":
-        return getattr(statement.header, "dataType", None)
-    if kind != "ImplicitAnsiPortSyntax":
-        return None
+def _port_types(port_list) -> dict[tuple, Any]:
+    """The syntax of the type of each port in an ANSI port list, or None, by where the port is."""
     # In `input req_t a, b`, the second port has the direction and type of the first.
+    types: dict[tuple, Any] = {}
     found = None
-    for port in statement.parent.ports:
+    for port in port_list.ports:
         header = getattr(port, "header", None)
-        if header is not None and str(header).strip():
+        if header is None:  # a comma
+            continue
+        if str(header).strip():
             found = getattr(header, "dataType", None)
-        if port == statement:
-            break
-    return found
+        start = port.sourceRange.start
+        types[start.buffer, start.offset] = found
+    return types
 
 
 def _targets(expr) -> list:

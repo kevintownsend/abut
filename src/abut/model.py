@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field, replace
 from enum import Enum
+from functools import cached_property
 from pathlib import Path
 
 from .parts import NetType, Part
@@ -184,6 +185,27 @@ class Design:
     path: str = ""  # of the instance it describes; empty for the top module
     parent: Design | None = None
     wrappers: dict[str, Design] = field(default_factory=dict)  # the instances that are opened
+
+    # The next two are indexes of `nets`, which does not change once the design is built.
+    @cached_property
+    def _holders(self) -> dict[int, Net]:
+        return {id(c): net for net in self.nets.values() for c in net.connections}
+
+    @cached_property
+    def _by_port(self) -> dict[tuple[str, str], list[Connection]]:
+        found: dict[tuple[str, str], list[Connection]] = {}
+        for net in self.nets.values():
+            for c in net.connections:
+                found.setdefault((c.instance, c.port), []).append(c)
+        return found
+
+    def holder(self, connection: Connection) -> Net:
+        """The net that has a connection."""
+        return self._holders[id(connection)]
+
+    def connections_to(self, instance: str, port: str) -> list[Connection]:
+        """What one port of an instance connects to."""
+        return self._by_port.get((instance, port), [])
 
     def scopes(self) -> Iterator[Design]:
         """This module and every opened wrapper in it."""

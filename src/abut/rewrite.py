@@ -14,7 +14,7 @@ from pathlib import Path
 from .errors import AbutError
 from .hierarchy import is_port
 from .model import Connection, Declaration, Design, ModuleDef, Span
-from .planner import Layout, Plan, feedthrough_ports, logic
+from .planner import Feedthrough, Layout, Plan, feedthrough_ports, logic
 
 _LINE_LENGTH = 100  # for the lines that abut writes
 
@@ -66,7 +66,6 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
             edits[file] += _declaration_edits(scope, plan, file, sources[file])
 
     # 3. Point each instance at its module, and connect its feedthrough ports.
-    used = {(ft.instance, ft.name): ft for ft in plan.feedthroughs}
     renamed: dict[Span, str] = {}
     for layout in plan.layouts:
         for name in layout.instances:
@@ -92,7 +91,7 @@ def rewrite(design: Design, plan: Plan) -> dict[Path, str]:
             conns = []
             for feedthrough in layout.feedthroughs:
                 in_port, out_port = feedthrough_ports(feedthrough)
-                ft = used.get((name, feedthrough))
+                ft = plan.feedthrough(name, feedthrough)
                 if layout.own_ports[feedthrough] is None:
                     in_net = ft.in_net if ft else "'0"
                     conns.append(f".{in_port}({in_net})")
@@ -160,10 +159,15 @@ def _declaration_edits(design: Design, plan: Plan, file: Path, text: bytes) -> l
     """Declare the new nets, each with the type of the net it continues."""
     places: dict[int, list[str]] = defaultdict(list)
     before_assign: set[int] = set()  # in ascending order below, so that these share a block
-    first_use = {n.name: min((design.copies[r.connection.instance].start for r in plan.reconnects
-                              if r.scope == design.path and r.new_net == n.name
-                              and r.connection.instance in design.copies), default=len(text))
-                 for n in plan.new_nets if n.scope == design.path}
+    first_use = {n.name: len(text) for n in plan.new_nets if n.scope == design.path}
+    for r in plan.reconnects:
+        copy = design.copies.get(r.connection.instance)
+        if copy and r.scope == design.path and r.new_net in first_use:
+            first_use[r.new_net] = min(first_use[r.new_net], copy.start)
+    passing: dict[str, list[Feedthrough]] = defaultdict(list)  # by the net's name here
+    for ft in plan.feedthroughs:
+        if ft.instance in design.instances:
+            passing[ft.local].append(ft)
     for net in sorted(plan.new_nets, key=lambda n: first_use.get(n.name, len(text))):
         if net.scope != design.path:
             continue
@@ -182,11 +186,9 @@ def _declaration_edits(design: Design, plan: Plan, file: Path, text: bytes) -> l
                      default=line if line >= declared else use)
             before_assign.add(at)
         places[at].append(f"{declaration.type} {net.name}{declaration.dimensions};")
-        for ft in plan.feedthroughs:
-            inst = design.instances.get(ft.instance)
-            if inst and after and ft.local == original and inst.file == file and (
-                inst.close_paren < declaration.span.start
-            ):
+        for ft in passing[original] if after else ():
+            inst = design.instances[ft.instance]
+            if inst.file == file and inst.close_paren < declaration.span.start:
                 raise AbutError(
                     f"net `{original}` is declared after {ft.instance}, which it passes "
                     "through; move its declaration up"
@@ -225,8 +227,7 @@ def _feedthrough_edits(module: ModuleDef, layout: Layout, plan: Plan, text: byte
         else:
             in_port = own_port
         decls.append(f"{indent}output {logic(width)}{out_port}")
-        nets = sorted({ft.net for ft in plan.feedthroughs
-                       if ft.name == name and ft.instance in layout.instances})
+        nets = sorted({ft.net for i in layout.instances if (ft := plan.feedthrough(i, name))})
         if name in layout.inside:
             continue  # the blocks in this wrapper carry it
         registers = layout.registers[name]

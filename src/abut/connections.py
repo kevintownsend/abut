@@ -7,7 +7,7 @@ not be next to the driver.
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from .hierarchy import FlatConnection, entries, flatten, holder, origins
+from .hierarchy import FlatConnection, entries, flatten, origins
 from .model import PORT, Connection, Design, Direction, Net
 from .parts import Part
 from .planner import Plan, Signal, signal_of, split_problem, unroutable_reason
@@ -107,7 +107,7 @@ def notes(design: Design, ports: bool = False) -> list[str]:
 def _unflattened(connection: Connection) -> tuple[Net, Connection]:
     """A connection of a flattened net as it is in its module, with its net there."""
     assert isinstance(connection, FlatConnection)
-    return holder(connection.scope, connection.source), connection.source
+    return connection.scope.holder(connection.source), connection.source
 
 
 def _wide_entries(design: Design, pairs: list[Pair]) -> list[str]:
@@ -127,7 +127,7 @@ def _wide_entries(design: Design, pairs: list[Pair]) -> list[str]:
                 sink.scope, inner, Part(bits.low - sink.shift, bits.width)):
             if part.covers(outer.part) or (outer.instance, outer.port) in found:
                 continue
-            net = holder(scope, outer)
+            net = scope.holder(outer)
             problem = split_problem(net, outer)
             if problem is None:
                 continue

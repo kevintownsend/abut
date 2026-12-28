@@ -3,6 +3,10 @@
 Until version 1.0, a new minor version (0.2, 0.3) may change the routes file or the command
 line. Such changes are listed here.
 
+## Not released yet
+
+- `abut` is several times faster on large designs. The output is the same.
+
 ## 0.1.0 (2026-12-28)
 
 The first release.
