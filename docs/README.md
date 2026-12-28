@@ -11,6 +11,7 @@ to SystemVerilog designs.
   layout, and where `abut` fits in.
 - [Using abut with OpenROAD-flow-scripts](openroad.md): running `abut` as part
   of synthesis.
+- [Using abut with Bazel](bazel.md): a rule that adds feedthroughs as part of a build.
 
 ## About the project
 

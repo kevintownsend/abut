@@ -1,0 +1,20 @@
+"""A project that uses abut's Bazel rule."""
+
+module(name = "abut_example")
+
+bazel_dep(name = "abut")
+
+# This example uses the abut around it. In your own project, use a commit from GitHub:
+#
+# git_override(
+#     module_name = "abut",
+#     commit = "<commit>",
+#     remote = "https://github.com/kevintownsend/abut",
+# )
+local_path_override(
+    module_name = "abut",
+    path = "../..",
+)
+
+bazel_dep(name = "bazel_skylib", version = "1.9.2")
+bazel_dep(name = "rules_verilog", version = "1.5.0")

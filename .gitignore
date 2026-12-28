@@ -224,3 +224,8 @@ __marimo__/
 
 # abut example output
 examples/*/out/
+
+# Bazel
+/bazel-*
+/examples/bazel/bazel-*
+MODULE.bazel.lock

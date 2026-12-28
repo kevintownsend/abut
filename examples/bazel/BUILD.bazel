@@ -1,0 +1,69 @@
+load("@abut//bazel:defs.bzl", "abut_route")
+load("@bazel_skylib//rules:diff_test.bzl", "diff_test")
+load("@bazel_skylib//rules:select_file.bzl", "select_file")
+load("@rules_verilog//verilog:verilog_library.bzl", "verilog_library")
+
+# The design. `left` sends a word to `right`, and `middle` is between them.
+verilog_library(
+    name = "types",
+    srcs = ["rtl/types_pkg.sv"],
+)
+
+verilog_library(
+    name = "blocks",
+    srcs = [
+        "rtl/left.sv",
+        "rtl/middle.sv",
+        "rtl/right.sv",
+    ],
+    hdrs = ["rtl/reset.svh"],
+    defines = {"ACTIVE_LOW_RESET": ""},
+    deps = [":types"],
+)
+
+verilog_library(
+    name = "top",
+    srcs = ["rtl/top.sv"],
+    top_module = "top",
+    deps = [":blocks"],
+)
+
+# The same design, with the word passing through `middle`.
+abut_route(
+    name = "top_routed",
+    routes = "routes.toml",
+    deps = [":top"],
+)
+
+# It can be used like the original.
+verilog_library(
+    name = "chip",
+    deps = [":top_routed"],
+)
+
+# The design can also be plain files, for flows without `verilog_library`.
+abut_route(
+    name = "top_routed_from_files",
+    srcs = glob(["rtl/*.sv"]),
+    hdrs = ["rtl/reset.svh"],
+    defines = {"ACTIVE_LOW_RESET": ""},
+    routes = "routes.toml",
+)
+
+# What comes out.
+[
+    (
+        select_file(
+            name = "{}_{}".format(routed, module),
+            srcs = ":" + routed,
+            subpath = "{}/{}.sv".format(routed, module),
+        ),
+        diff_test(
+            name = "{}_{}_test".format(routed, module),
+            file1 = "expected/{}.sv".format(module),
+            file2 = ":{}_{}".format(routed, module),
+        ),
+    )
+    for routed in ("top_routed", "top_routed_from_files")
+    for module in ("middle", "top")
+]

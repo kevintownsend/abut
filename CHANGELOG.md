@@ -5,6 +5,7 @@ line. Such changes are listed here.
 
 ## Not released yet
 
+- [`abut_route`](docs/bazel.md), a Bazel rule that adds feedthroughs as part of a build.
 - `abut` is several times faster on large designs. The output is the same.
 
 ## 0.1.0 (2026-12-28)

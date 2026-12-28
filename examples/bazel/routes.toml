@@ -1,0 +1,5 @@
+top = "top"
+
+[[route]]
+net = "word"
+via = ["u_middle"]
