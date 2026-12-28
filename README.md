@@ -22,21 +22,24 @@ placement and pin assignment tools is a possible future addition.
 
 ## Install
 
-`abut` needs Python 3.11 or later. This installs version 0.1.0, and
+`abut` needs Python 3.11 or later. This installs the latest `abut` from `main`, and
 [pyslang](https://pypi.org/project/pyslang/), which it reads SystemVerilog with:
 
 ```sh
 python3 -m venv abut-venv
-abut-venv/bin/pip install git+https://github.com/kevintownsend/abut@v0.1.0
-abut-venv/bin/abut --version
+abut-venv/bin/pip install git+https://github.com/kevintownsend/abut
 ```
+
+To update it, add `--force-reinstall`, because pip does not replace an `abut` with the same
+version number otherwise. To stay on one version, add `@` and a commit to the end of the
+address.
 
 ## Quick start
 
 Try it on the example in this repository, with `abut` on your `PATH`:
 
 ```sh
-git clone --branch v0.1.0 https://github.com/kevintownsend/abut
+git clone https://github.com/kevintownsend/abut
 cd abut/examples/grid2x2
 abut nets  -r routes.toml rtl/*.sv          # the nets between blocks
 abut plan  -r routes.toml rtl/*.sv          # a_to_d: u_a -> u_b -> u_d
@@ -59,13 +62,13 @@ See [docs/](docs/README.md) for documentation and design decisions.
 
 ## Status
 
-`abut` is new, and version 0.1 is its first release. Check its output before you rely on it,
-for example with an equivalence check or your own simulations.
+`abut` is new. Check its output before you rely on it, for example with an equivalence check
+or your own simulations.
 
 - When `abut` cannot handle something, it is meant to stop with an error, not write wrong
   RTL. [Current limits](docs/architecture.md#current-limits) lists what it cannot do yet.
-- The routes file and the command line may still change before version 1.0. The
-  [changelog](CHANGELOG.md) will say how.
+- The routes file and the command line may still change. The [changelog](CHANGELOG.md) will
+  say how.
 
 If `abut` stops on your design or gets something wrong, please
 [open an issue](https://github.com/kevintownsend/abut/issues), if possible with a small
