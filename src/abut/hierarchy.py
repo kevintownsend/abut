@@ -38,8 +38,7 @@ def outer_connections(scope: Design, net: Net) -> list[Connection]:
     own = next((c for c in net.connections if c.instance == PORT), None)
     if scope.parent is None or own is None or own.direction is Direction.INOUT:
         return []
-    found = [c for n in scope.parent.nets.values() for c in n.connections
-             if (c.instance, c.port) == (scope.path, own.port)]
+    found = scope.parent.connections_to(scope.path, own.port)
     return [] if any(c.port_low is None for c in found) else found
 
 
@@ -151,13 +150,8 @@ def entries(scope: Design, net: Net, part: Part) -> list[tuple[Design, Connectio
                 here = there.common(bits)
                 above = Part(outer.part.low + here.low - there.low, here.width)
                 found.append((scope.parent, outer, above))
-                found += entries(scope.parent, holder(scope.parent, outer), above)
+                found += entries(scope.parent, scope.parent.holder(outer), above)
     return found
-
-
-def holder(scope: Design, connection: Connection) -> Net:
-    """The net that has a connection."""
-    return next(n for n in scope.nets.values() if any(c is connection for c in n.connections))
 
 
 def _outwards(scope: Design, net: Net, part: Part) -> list[tuple[Net, Part, Part]]:
@@ -171,7 +165,7 @@ def _outwards(scope: Design, net: Net, part: Part) -> list[tuple[Net, Part, Part
         if there.overlaps(part):
             here = there.common(part)
             above = Part(outer.part.low + here.low - there.low, here.width)
-            found.append((holder(scope.parent, outer), above, here))
+            found.append((scope.parent.holder(outer), above, here))
     if found:
         return found
     for reader in readers(scope, net, part):

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import itertools
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from typing import NoReturn
 
 from .errors import AbutError
@@ -237,15 +238,51 @@ class Plan:
     new_nets: list[NewNet] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
+    # Indexes of the lists above, which is why the planner adds to those with the methods below.
+    _reconnects: dict[int, list[Reconnect]] = field(default_factory=dict, init=False, repr=False)
+    _named: dict[tuple[str, str], Feedthrough] = field(
+        default_factory=dict, init=False, repr=False)  # by instance and name
+    _carrying: dict[tuple[str, str], list[Feedthrough]] = field(
+        default_factory=dict, init=False, repr=False)  # by instance and source
+    _declared: set[NewNet] = field(default_factory=set, init=False, repr=False)
+
+    @cached_property
+    def _layouts(self) -> dict[str, Layout]:
+        return {instance: x for x in self.layouts for instance in x.instances}
+
     def layout_of(self, instance: str) -> Layout | None:
-        return next((x for x in self.layouts if instance in x.instances), None)
+        return self._layouts.get(instance)
+
+    def reconnects_of(self, connection: Connection) -> list[Reconnect]:
+        return self._reconnects.get(id(connection), [])
+
+    def feedthrough(self, instance: str, name: str) -> Feedthrough | None:
+        return self._named.get((instance, name))
+
+    def feedthroughs_of(self, instance: str, source: str) -> list[Feedthrough]:
+        """The feedthroughs in an instance for parts of one net."""
+        return self._carrying.get((instance, source), [])
+
+    def add_reconnect(self, reconnect: Reconnect) -> None:
+        self.reconnects.append(reconnect)
+        self._reconnects.setdefault(id(reconnect.connection), []).append(reconnect)
+
+    def add_feedthrough(self, feedthrough: Feedthrough) -> None:
+        self.feedthroughs.append(feedthrough)
+        self._named[feedthrough.instance, feedthrough.name] = feedthrough
+        self._carrying.setdefault((feedthrough.instance, feedthrough.source),
+                                  []).append(feedthrough)
+
+    def add_net(self, net: NewNet) -> None:
+        if net not in self._declared:
+            self._declared.add(net)
+            self.new_nets.append(net)
 
     def journeys_to(self, sink: Connection, part: Part) -> list[Journey]:
         """How some bits of a flattened net reach one of its sinks."""
         assert isinstance(sink, FlatConnection)
         local = Part(part.low - sink.shift, part.width)
-        net = next(n for n in sink.scope.nets.values()
-                   if any(c is sink.source for c in n.connections))
+        net = sink.scope.holder(sink.source)
         return [Journey(Part(j.part.low + sink.shift, j.part.width), j.via, j.cycles)
                 for j in self._journeys(sink.scope, net, sink.source, local)]
 
@@ -269,8 +306,8 @@ class Plan:
         Several routes can go directly to a wrapper that reads all their bits, so those with
         no blocks on the way are left out here, and treated like bits that have no route.
         """
-        found = [Journey(r.part.common(part), r.via, r.cycles) for r in self.reconnects
-                 if r.connection is sink and r.part.overlaps(part) and r.via]
+        found = [Journey(r.part.common(part), r.via, r.cycles) for r in self.reconnects_of(sink)
+                 if r.part.overlaps(part) and r.via]
         at = part.low
         for routed in sorted(found, key=lambda j: j.part.low):
             if routed.part.low > at:
@@ -285,19 +322,16 @@ class Plan:
         found = []
         if driver.instance == PORT:
             outer = outer_connections(scope, net)
-            for n in scope.parent.nets.values() if scope.parent and outer else ():
-                for c in n.connections:
-                    if not any(c is o for o in outer):
-                        continue
-                    assert c.port_low is not None and scope.parent is not None
-                    there = Part(c.port_low, c.part.width)
-                    if there.overlaps(part):
-                        shift = c.part.low - c.port_low
-                        bits = there.common(part)
-                        found += [
-                            Journey(Part(j.part.low - shift, j.part.width), j.via, j.cycles)
-                            for j in self._journeys(scope.parent, n, c,
-                                                    Part(bits.low + shift, bits.width))
+            for c in outer:
+                assert c.port_low is not None and scope.parent is not None
+                there = Part(c.port_low, c.part.width)
+                if there.overlaps(part):
+                    shift = c.part.low - c.port_low
+                    bits = there.common(part)
+                    found += [
+                        Journey(Part(j.part.low - shift, j.part.width), j.via, j.cycles)
+                        for j in self._journeys(scope.parent, scope.parent.holder(c), c,
+                                                Part(bits.low + shift, bits.width))
                         ]
         elif source := copy_source(scope, driver, part):
             shift = part.low - source[1].low
@@ -420,9 +454,12 @@ def _check_overlaps(routed: list[_Routed]) -> None:
     One to an output port moves the driver. One that leaves the driver's wrapper after another
     block delays what everything outside gets.
     """
+    same_net: dict[int, list[_Routed]] = {}
     for a in routed:
-        for b in routed:
-            if a.net is not b.net or a.part == b.part or not a.part.overlaps(b.part):
+        same_net.setdefault(id(a.net), []).append(a)
+    for a in routed:
+        for b in same_net[id(a.net)]:
+            if a.part == b.part or not a.part.overlaps(b.part):
                 continue
             if a.leaves_after:
                 raise AbutError(
@@ -986,10 +1023,10 @@ class _Router:
             if moves:
                 self._check_split(net, sink, signal.part, port)
             part = sink.part.common(signal.part)
-            if any(r.connection is sink and r.part.overlaps(part) and (r.via or through[end_])
-                   for r in self.plan.reconnects):
+            if any(r.part.overlaps(part) and (r.via or through[end_])
+                   for r in self.plan.reconnects_of(sink)):
                 self.fail(f": another route already goes to {port}")
-            self.plan.reconnects.append(Reconnect(
+            self.plan.add_reconnect(Reconnect(
                 scope.path, sink, part, to_net, tuple(through[end_]), latency[end_],
                 moves=moves,
                 enum=net.declaration if net.type.is_enum and to_net == end else None,
@@ -1204,9 +1241,7 @@ class _Router:
     def _declare(self, scope: Design, net: Net, name: str) -> None:
         if name in scope.nets:
             self.fail(f": net name `{name}` already exists in {scope.path or 'the top module'}")
-        new = NewNet(scope.path, name, net.name, net.declaration)
-        if new not in self.plan.new_nets:
-            self.plan.new_nets.append(new)
+        self.plan.add_net(NewNet(scope.path, name, net.name, net.declaration))
 
     def _own_port(self, signal: Signal, reads: list[Reader], instance: str,
                   entered: bool) -> str | None:
@@ -1241,10 +1276,10 @@ class _Router:
                 'file with `layout = "shared"` to give all of them the feedthrough, "unique" to '
                 "give each its own copy of the module, or `groups`"
             )
-        for ft in self.plan.feedthroughs:
-            if (ft.instance, ft.name) == (node, name):
-                raise AbutError(
-                    f"nets `{ft.net}` and `{self.name}` both use feedthrough `{name}` in {node}")
+        other = self.plan.feedthrough(node, name)
+        if other is not None:
+            raise AbutError(
+                f"nets `{other.net}` and `{self.name}` both use feedthrough `{name}` in {node}")
         if layout.feedthroughs.setdefault(name, width) != width:
             self.fail(f" has {width} bit(s), but feedthrough `{name}` of module "
                       f"`{layout.name}` has {layout.feedthroughs[name]}")
@@ -1265,14 +1300,14 @@ class _Router:
                 (net1, block1), (net2, block2) = self.clocks.items()
                 self.fail(f" has registers on different clocks: `{net1}` in {block1} and "
                           f"`{net2}` in {block2}")
-        for ft in self.plan.feedthroughs:
-            if ft.instance == node and ft.source == self.source and ft.part.overlaps(self.part):
+        for ft in self.plan.feedthroughs_of(node, self.source):
+            if ft.part.overlaps(self.part):
                 raise AbutError(
                     f"nets `{ft.net}` and `{self.name}` both take some of the same bits through "
                     f"{node}; use one route for them, with every sink in its `to`"
                 )
         in_port, out_port = feedthrough_ports(name)
-        self.plan.feedthroughs.append(Feedthrough(
+        self.plan.add_feedthrough(Feedthrough(
             net=self.name,
             source=self.source,
             part=self.part,
@@ -1304,7 +1339,7 @@ class _Router:
         for sink in staying:
             self._check_split(signal.net, sink, signal.part, _connection_text(sink))
         for connection in [driver, *staying]:
-            self.plan.reconnects.append(
+            self.plan.add_reconnect(
                 Reconnect(scope.path, connection, connection.part.common(signal.part), new_net,
                           (), 0, net=signal.net))
 
@@ -1322,13 +1357,11 @@ class _Router:
         if layout.clock is None:
             self.fail(f" needs a register in {instance}, but the routes file does not name a "
                       f"clock. Add `clock = \"<port>\"` to a [[module]] entry for `{module}`")
-        for candidate in scope.nets.values():
-            for c in candidate.connections:
-                if (c.instance, c.port) == (instance, layout.clock):
-                    if c.direction is not Direction.IN or c.width != 1:
-                        raise AbutError(f"port `{layout.clock}` of module `{module}` cannot be a "
-                                        "clock: it is not a one-bit input")
-                    return _outermost(scope, candidate, c.part)
+        for c in scope.connections_to(instance, layout.clock):
+            if c.direction is not Direction.IN or c.width != 1:
+                raise AbutError(f"port `{layout.clock}` of module `{module}` cannot be a "
+                                "clock: it is not a one-bit input")
+            return _outermost(scope, scope.holder(c), c.part)
         self.fail(f" needs a register in {instance}, but its clock port `{layout.clock}` is not "
                   "connected to a net")
 
