@@ -60,6 +60,9 @@ share one layout and which get their own copy; see
 [examples/grid2x2/orfs](examples/grid2x2/orfs/README.md) sets the same design up as an
 abutted floorplan for OpenROAD-flow-scripts, which builds it to GDS.
 
+[examples/opentitan](examples/opentitan/README.md) tries `abut` on two much larger designs,
+the OpenTitan chips Earl Grey and Darjeeling, and checks the result.
+
 See [docs/](docs/README.md) for documentation and design decisions.
 
 ## Status
