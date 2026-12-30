@@ -9,12 +9,14 @@ import re
 from collections import Counter
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
-from pyslang import Bag, DiagnosticEngine, SourceManager, ast, parsing, syntax
+from pyslang import Bag, DiagnosticEngine, Diags, SourceManager, ast, driver, parsing, syntax
 
 from .errors import AbutError
+from .filelist import Sources
 from .model import (
     PORT,
     Connection,
@@ -53,37 +55,31 @@ _SELECTS = (
 
 
 def load_design(
-    files: list[Path],
+    sources: Sources | Sequence[Path],
     top: str,
-    include_dirs: Sequence[Path] = (),
-    defines: Sequence[str] = (),
     open_instances: Collection[str] = (),
     open_modules: Collection[str] = (),
+    allow_missing: bool = False,
 ) -> Design:
-    """Elaborate `files`. Each define is `NAME` (meaning 1) or `NAME=VALUE`.
+    """Elaborate a design, given as `Sources` or only its files.
 
     `open_instances` are paths of instances to look inside, such as `u_cl`. Any that do not
-    exist are left out. `open_modules` opens every instance of a module.
+    exist are left out. `open_modules` opens every instance of a module. `allow_missing`
+    accepts instances of modules that have no source.
     """
-    files = [Path(f) for f in files]
-    source_manager = SourceManager()
-    for d in include_dirs:
-        if not Path(d).is_dir():
-            raise AbutError(f"no such include directory: {d}")
-        source_manager.addUserDirectories(str(d))
-    preprocessor = parsing.PreprocessorOptions()
-    preprocessor.predefines = list(defines)
-    options = Bag([preprocessor])
-
-    compilation = ast.Compilation()
-    for f in files:
-        if not f.is_file():
-            raise AbutError(f"no such file: {f}")
-        compilation.addSyntaxTree(syntax.SyntaxTree.fromFile(str(f), source_manager, options))
-
-    diagnostics = compilation.getAllDiagnostics()
+    if not isinstance(sources, Sources):
+        sources = Sources([Path(f) for f in sources])
+    source_manager = SourceManager()  # it has the text, so it has to outlive the compilation
+    compilation, files = _parse(sources, source_manager)
+    diagnostics = list(compilation.getAllDiagnostics())
+    unknown = [d for d in diagnostics if d.code == Diags.UnknownModule]
+    if allow_missing:
+        diagnostics = [d for d in diagnostics if d.code != Diags.UnknownModule]
     if any(d.isError() for d in diagnostics):
         report = DiagnosticEngine.reportAll(compilation.sourceManager, diagnostics)
+        if unknown and not allow_missing:
+            report += ("\nto go on without the source of unknown modules, use "
+                       "--allow-missing-modules")
         raise AbutError(f"the design has errors:\n{report}")
 
     root = compilation.getRoot()
@@ -94,9 +90,10 @@ def load_design(
 
     counts = _count_instances(tops[top])
     reaching = _reaching_names(compilation, tops[top])
+    missing = _missing_instances(tops[top], tops[top]) if unknown else []
 
     def build(symbol, path: str, parent: Design | None) -> Design:
-        builder = _Builder(compilation, files, tops[top], path, counts, reaching)
+        builder = _Builder(compilation, files, tops[top], path, counts, reaching, missing)
         design = builder.build(symbol)
         design.parent = parent
         for inst in design.instances.values():
@@ -107,12 +104,53 @@ def load_design(
 
     design = build(tops[top], "", None)
     design.other_users = _other_users(compilation, {top, *counts})
+    design.missing_modules = sorted({m.symbol.definitionName for m in missing})
     opened = {scope.top for scope in design.scopes()} - {design.top}
     for name in open_modules:
         if name not in opened:
             raise AbutError(f"module `{name}` cannot be opened: it has no instances in the top "
                             "module, or in another module that is opened")
     return design
+
+
+def _parse(sources: Sources,
+           source_manager: SourceManager) -> tuple[ast.Compilation, list[Path]]:
+    """Read the files, and find missing modules in the libraries. Returns all files it read."""
+    loader = driver.SourceLoader(source_manager)
+    for d in sources.include_dirs:
+        if not Path(d).is_dir():
+            raise AbutError(f"no such include directory: {d}")
+        source_manager.addUserDirectories(str(d))
+    # pyslang follows symbolic links, but the output has the names that the user knows.
+    known: dict[Path, Path] = {}
+    for f in sources.files:
+        if not f.is_file():
+            raise AbutError(f"no such file: {f}")
+        if known.setdefault(f.resolve(), f) is f:  # lists can name a file twice
+            loader.addFiles(str(f))
+    for f in sources.library_files:
+        if known.setdefault(f.resolve(), f) is f:
+            loader.addLibraryFiles("", str(f))
+    for d in sources.library_dirs:
+        loader.addSearchDirectories(str(d))
+        for f in d.iterdir():
+            known.setdefault(f.resolve(), f)
+    for extension in sources.library_extensions:
+        loader.addSearchExtension(extension)
+
+    preprocessor = parsing.PreprocessorOptions()
+    preprocessor.predefines = list(sources.defines)
+    compilation = ast.Compilation()
+    files = []
+    for tree in loader.loadAndParseSources(Bag([preprocessor])):
+        compilation.addSyntaxTree(tree)
+        assert isinstance(tree.root, syntax.CompilationUnitSyntax)
+        # Its start can be in an included file, but not its end.
+        name = source_manager.getFullPath(tree.root.endOfFile.location.buffer)
+        files.append(known[Path(name).resolve()])
+    if loader.errors:
+        raise AbutError("; ".join(loader.errors))
+    return compilation, files
 
 
 def _count_instances(top) -> Counter:
@@ -153,6 +191,34 @@ def _reaching_names(compilation: ast.Compilation, top) -> list[ast.Expression] |
     return found
 
 
+@dataclass(frozen=True)
+class _Missing:
+    """An instance of a module without source."""
+
+    symbol: ast.UninstantiatedDefSymbol
+    path: str  # from the top module
+
+
+def _missing_instances(top, inside, own: bool = False) -> list[_Missing]:
+    """The instances without source in an instance, or only those in its own module."""
+    found = []
+
+    def add(symbol) -> None:
+        path = symbol.hierarchicalPath.removeprefix(f"{top.name}.")
+        found.append(_Missing(symbol, path))
+
+    def on_block(block) -> ast.VisitAction:
+        return ast.VisitAction.Skip if block.isUninstantiated else ast.VisitAction.Advance
+
+    visitors: dict[Any, Any] = {ast.SymbolKind.UninstantiatedDef: add,
+                                ast.SymbolKind.GenerateBlock: on_block}
+    if own:
+        visitors[ast.SymbolKind.InstanceBody] = lambda _: ast.VisitAction.Skip
+    for member in inside.body:
+        member.visit(lookup_table=visitors)
+    return found
+
+
 def _other_users(compilation: ast.Compilation, used: set[str]) -> dict[str, list[str]]:
     """The modules that each module is used by, among those that are not in `used`.
 
@@ -189,12 +255,14 @@ class _Builder:
     """Builds the model of one module: the top module, or a wrapper in it."""
 
     def __init__(self, compilation: ast.Compilation, files: list[Path], root, path: str,
-                 counts: Counter, reaching: list[ast.Expression] | None):
+                 counts: Counter, reaching: list[ast.Expression] | None,
+                 missing: list[_Missing]):
         self.compilation = compilation
         self.root = root  # the top module's instance
         self.path = path
         self.counts = counts  # from `_count_instances`
         self.reaching = reaching  # from `_reaching_names`
+        self.missing = missing  # from `_missing_instances`
         self.children: dict[str, ast.Symbol] = {}  # the pyslang symbol of each instance
         self.sm = compilation.sourceManager
         self.files = files
@@ -278,6 +346,8 @@ class _Builder:
         for left, right, statement in assigns:
             self._copy(left, right, statement, nets, copies)
         self._other_uses(top.body, nets)
+        missing = _missing_instances(self.root, top, own=True) if self.missing else []
+        self._check_missing(top, missing)
 
         if first_instance is None:
             if self.path:
@@ -304,6 +374,7 @@ class _Builder:
             files=self.files,
             definitions={d.name for d in self.compilation.getDefinitions()},
             generated=self._generated(top.body),
+            missing={m.path: m.symbol.definitionName for m in missing},
             copies=copies,
             path=self.path,
         )
@@ -632,15 +703,26 @@ class _Builder:
             if found:
                 parts.setdefault(_key(found[0]), found[1])  # the outermost select
 
-        def on_reference(expr) -> None:
+        def on_reference(expr, missing: _Missing | None = None) -> None:
             key = _key(expr)
             if not self._is_net(expr) or key in self._connected:
                 return
             net = nets[expr.symbol.name]
             uses = net.other_drivers if key in driven else net.other_reads
-            use = Use(self._place(expr.sourceRange.start), parts.get(key, net.whole))
+            place = self._place(expr.sourceRange.start)
+            if missing is not None:
+                place += f" ({missing.path}, which has no source)"
+            use = Use(place, parts.get(key, net.whole), missing is not None)
             if use not in uses:  # a generate loop repeats the same text
                 uses.append(use)
+
+        # The visitor does not look at the connections of instances without source.
+        for missing in self.missing:
+            for connection in missing.symbol.portConnections:
+                connection.expr.visit(lookup_table={
+                    **dict.fromkeys(_SELECTS, on_select),
+                    **dict.fromkeys(_REFERENCES, partial(on_reference, missing=missing)),
+                })
 
         visitors: dict[Any, Any] = {
             ast.ExpressionKind.Assignment: on_assignment,
@@ -654,6 +736,40 @@ class _Builder:
         visitors[ast.SymbolKind.InstanceBody] = lambda _: ast.VisitAction.Skip
         for member in body:
             member.visit(lookup_table=visitors)
+
+    def _check_missing(self, top, own: list[_Missing]) -> None:
+        """Reject what hides the use of a net by an instance without source."""
+        for missing in own:
+            written = missing.symbol.syntax
+            assert isinstance(written, syntax.HierarchicalInstanceSyntax)
+            kinds = [type(c).__name__ for c in written.connections]
+            if "WildcardPortConnectionSyntax" in kinds:
+                raise AbutError(
+                    f"{missing.path} connects with `.*` at {self._place(missing.symbol.location)}, "
+                    f"and module `{missing.symbol.definitionName}` has no source to tell which "
+                    "nets that is; write an empty module with its ports")
+
+        # pyslang gives no expression for one that has a name inside such an instance.
+        prefix = f"{self.path}." if self.path else ""
+        inside = {m.path.removeprefix(prefix): m for m in self.missing
+                  if m.path.startswith(prefix)}
+
+        def visit(node) -> ast.VisitAction:
+            if isinstance(node, syntax.DefParamSyntax):
+                return ast.VisitAction.Skip
+            if isinstance(node, syntax.ScopedNameSyntax):
+                name = re.sub(r"\s", "", str(node))
+                for path, missing in inside.items():
+                    if name.startswith((f"{path}.", f"{path}[")):
+                        raise AbutError(
+                            f"`{name}` at {self._place(node.sourceRange.start)} is inside "
+                            f"{missing.path}, and module `{missing.symbol.definitionName}` has no "
+                            "source; write an empty module that has it")
+                return ast.VisitAction.Skip
+            return ast.VisitAction.Advance
+
+        if inside:
+            top.definition.syntax.visit(visit)
 
     def _declared_type(self, statement):
         """The syntax of the type in a net's or a port's declaration, or None if there is none."""

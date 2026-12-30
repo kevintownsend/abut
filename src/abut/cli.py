@@ -12,6 +12,7 @@ from pathlib import Path
 from . import __version__
 from .connections import block_connections, notes
 from .errors import AbutError
+from .filelist import Sources, read_file_list
 from .frontend import load_design
 from .model import Design
 from .planner import Plan, plan_feedthroughs
@@ -32,7 +33,16 @@ def main(argv: list[str] | None = None) -> int:
                        metavar="DIR", help="search DIR for `include files (repeatable)")
         p.add_argument("-D", "--define", action="append", default=[], metavar="NAME[=VALUE]",
                        help="define a preprocessor macro (repeatable)")
-        p.add_argument("sources", nargs="+", type=Path, help="SystemVerilog source files")
+        p.add_argument("-f", "--file-list", dest="file_lists", action="append", default=[],
+                       type=lambda name: (Path(name), False), metavar="FILE",
+                       help="read the files, include directories and macros listed in FILE, "
+                            "with paths relative to the current directory (repeatable)")
+        p.add_argument("-F", dest="file_lists", action="append",
+                       type=lambda name: (Path(name), True), metavar="FILE",
+                       help="the same, with paths relative to FILE")
+        p.add_argument("--allow-missing-modules", action="store_true",
+                       help="accept modules without source, such as memories")
+        p.add_argument("sources", nargs="*", type=Path, help="SystemVerilog source files")
 
     nets = sub.add_parser("nets", help="list the nets between blocks, to compare with a floorplan")
     add_common(nets, routes_required=False)
@@ -50,6 +60,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not args.routes and not args.top:
         parser.error("nets needs --top or --routes")
+    if not args.sources and not args.file_lists:
+        parser.error("the design's source files are missing: list them, or use -f or -F")
     try:
         return _run(args)
     except AbutError as e:
@@ -59,12 +71,18 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run(args: argparse.Namespace) -> int:
     spec = load_routes(args.routes) if args.routes else None
+    sources = Sources(args.sources, args.include_dir, args.define)
+    for path, relative in args.file_lists:
+        read_file_list(path, relative, sources)
     design = load_design(
-        args.sources, args.top or (spec.top if spec else ""),
-        include_dirs=args.include_dir, defines=args.define,
+        sources, args.top or (spec.top if spec else ""),
         open_instances=spec.wrappers() if spec else (),
         open_modules=args.open if args.command == "nets" else (),
+        allow_missing=args.allow_missing_modules,
     )
+    if design.missing_modules:
+        print(f"warning: no source for {len(design.missing_modules)} module(s): "
+              f"{', '.join(design.missing_modules)}", file=sys.stderr)
 
     plan = plan_feedthroughs(design, spec) if spec else None
     if args.command == "nets":

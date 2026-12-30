@@ -9,6 +9,7 @@ to SystemVerilog designs.
   cost, and why they need feedthroughs.
 - [Designing with abutted blocks](design-flow.md): the steps from RTL to a finished
   layout, and where `abut` fits in.
+- [Giving abut your design](sources.md): file lists, and modules without source.
 - [Using abut with OpenROAD-flow-scripts](openroad.md): running `abut` as part
   of synthesis.
 - [Using abut with Bazel](bazel.md): a rule that adds feedthroughs as part of a build.

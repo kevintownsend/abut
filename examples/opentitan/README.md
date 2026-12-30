@@ -22,6 +22,13 @@ and puts everything in `build/opentitan` at the root of this repository. It take
 
 The script fails if a connection is wrong or if Verilator reports an error.
 
+To look at a chip yourself after that, start in the directory with the RTL:
+
+```sh
+cd ../../build/opentitan/rtl
+abut nets --top top_earlgrey --open earlgrey_pd_main -f ../../../examples/opentitan/earlgrey.f
+```
+
 ## What it does
 
 1. It lists the connections between blocks. The blocks are those inside the module for each

@@ -5,6 +5,10 @@ line. Such changes are listed here.
 
 ## Not released yet
 
+- `-f` and `-F` read a design from [file lists](docs/sources.md#file-lists), with the libraries
+  they name.
+- `--allow-missing-modules` accepts
+  [modules without source](docs/sources.md#modules-without-source), such as memories.
 - [`abut_route`](docs/bazel.md), a Bazel rule that adds feedthroughs as part of a build.
 - `abut` is several times faster on large designs. The output is the same.
 

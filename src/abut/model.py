@@ -93,6 +93,7 @@ class Use:
 
     place: str
     part: Part
+    missing: bool = False  # it is a port of an instance without source, which may drive the net
 
 
 @dataclass(frozen=True)
@@ -113,7 +114,7 @@ class Net:
     declaration: Declaration
     connections: list[Connection] = field(default_factory=list)
     # Where anything but a port of a direct child instance or a `Copy` uses the net: logic in
-    # the module, instances in generate blocks, hierarchical references.
+    # the module, instances in generate blocks or without source, hierarchical references.
     # The rewriter cannot move these.
     other_reads: list[Use] = field(default_factory=list)
     other_drivers: list[Use] = field(default_factory=list)
@@ -179,6 +180,11 @@ class Design:
     # Instances in the module's generate blocks, as `u_x at file:line`. The rest of the
     # model leaves them out.
     generated: list[str]
+    # Instances in the module that have no source for their module, with its name. The rest of
+    # the model leaves them out too.
+    missing: dict[str, str] = field(default_factory=dict)
+    # The names of all modules without source, wherever they are. Only the top module has them.
+    missing_modules: list[str] = field(default_factory=list)
     copies: dict[str, Copy] = field(default_factory=dict)
     # For each module, the modules that use it but are not in the top module's hierarchy.
     other_users: dict[str, list[str]] = field(default_factory=dict)

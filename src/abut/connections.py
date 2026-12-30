@@ -89,9 +89,11 @@ def notes(design: Design, ports: bool = False) -> list[str]:
             assert driven is not None  # what a port connects to is written as a single select
             places = [p for p in driven.other_reads if (net.name, p) not in noted]
             if places:
+                known = any(u.place in places and not u.missing for u in net.other_reads)
                 result.append(
-                    f"{driven} from {driver.instance} goes to logic or a generate block at "
-                    f"{', '.join(places)}; blocks it reaches from there are not listed"
+                    f"{driven} from {driver.instance} goes to "
+                    f"{'logic or a generate block at ' if known else ''}{', '.join(places)}; "
+                    "blocks it reaches from there are not listed"
                 )
         joined = _joined_by_inouts(
             [c for c in net.connections if ports or c.instance != PORT])
@@ -101,6 +103,9 @@ def notes(design: Design, ports: bool = False) -> list[str]:
     if design.generated:
         result.append("blocks in generate blocks are not listed, nor are their connections: "
                       + ", ".join(design.generated))
+    if design.missing:
+        result.append("blocks without source are not listed, nor are their connections: "
+                      + ", ".join(f"{name} ({m})" for name, m in design.missing.items()))
     return list(dict.fromkeys(result))
 
 

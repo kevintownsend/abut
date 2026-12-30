@@ -48,6 +48,9 @@ abut plan  -r routes.toml rtl/*.sv          # a_to_d: u_a -> u_b -> u_d
 abut route -r routes.toml -o out rtl/*.sv   # writes the edited RTL to out/
 ```
 
+For your own design, `abut` can read a file list (`-f`), and go on without the modules that you
+have no source for. See [Giving abut your design](docs/sources.md).
+
 Feedthroughs are plain wires, so the design behaves as before. For nets that take longer
 than a clock cycle, they can have registers instead; see
 [Registered feedthroughs](docs/architecture.md#registered-feedthroughs).

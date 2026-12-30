@@ -11,14 +11,15 @@ before it, and only the frontend knows about pyslang.
 
 | Stage | Module | Does |
 | ----- | ------ | ---- |
-| Frontend | `frontend.py` | Parses and elaborates the sources with pyslang and builds the `Design` model (`model.py`): the instances and nets of the top module and of each wrapper that is opened, and the source location of everything the rewriter may edit. |
+| Frontend | `frontend.py`, `filelist.py` | Reads file lists. Parses and elaborates the sources with pyslang and builds the `Design` model (`model.py`): the instances and nets of the top module and of each wrapper that is opened, and the source location of everything the rewriter may edit. |
 | Routes | `routes.py` | Reads the routes file: which blocks each net passes through. |
 | Planner | `planner.py` | Checks the routes against the design and turns them into feedthroughs and reconnections. It changes nothing. |
 | Rewriter | `rewrite.py` | Applies the plan as text edits to the original files. |
 
 `abut nets` stops before the rewriter. It lists the connections between blocks
 (`connections.py`), and their routes if there is a routes file. It notes what it leaves out:
-connections through logic in the top module, blocks in generate blocks, and `inout`s. It also
+connections through logic in the top module, blocks in generate blocks or without source, and
+`inout`s. It also
 notes which connections cannot take a feedthrough, or only in some blocks.
 
 `hierarchy.py` follows nets through the ports of wrappers. `abut nets`, and the planner's
@@ -283,14 +284,17 @@ Each of these stops with an error that names the limit, not wrong output.
   wrappers that no route goes into) can get feedthroughs only in copies, because editing it
   would change those instances too.
 - `inout`s and nets with several drivers cannot be routed.
+- Routes cannot go to, from or through an instance of a module
+  [without source](sources.md#modules-without-source).
+- Two source files cannot have the same name.
 - A top-level port must have the same name as its net, unlike `input .p(n)`. A net cannot be
   routed to an output port that is the net itself if logic in the top module reads it too.
 - A route cannot go through blocks in a wrapper that an `assign` crosses from an input to an
   output.
 - Text that comes from a macro or an included file cannot be edited.
 - Only sinks on direct child instances of the top module or a wrapper can be rerouted. If a
-  net is also read elsewhere there (logic, instances in generate blocks,
-  hierarchical references), its route must list the sinks it goes `to`; the
+  net is also read elsewhere there (logic, instances in generate blocks
+  or without source, hierarchical references), its route must list the sinks it goes `to`; the
   other reads stay on the original net, and `abut` reports them.
 - All registers on a net must be on the same clock. `abut` cannot check that the net's
   driver and sinks use it too.

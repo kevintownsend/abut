@@ -79,6 +79,7 @@ bazel run @abut -- nets --top top rtl/*.sv
 | `deps` | The design, as `verilog_library` targets |
 | `srcs` | The design, as `.sv` and `.v` files. Can be used together with `deps`. |
 | `hdrs` | Headers that `srcs` include. Their directories are searched. |
+| `allow_missing_modules` | Accept [modules without source](sources.md#modules-without-source), such as memories. The build prints their names. |
 | `defines` | Preprocessor macros, as `{"NAME": "VALUE"}`. An empty value defines the name alone. |
 
 ## Limits

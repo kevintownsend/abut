@@ -58,6 +58,8 @@ def _abut_route_impl(ctx):
     args.add("route")
     args.add("--routes", ctx.file.routes)
     args.add("--out", routed[0].dirname)
+    if ctx.attr.allow_missing_modules:
+        args.add("--allow-missing-modules")
     args.add_all(includes, before_each = "--include-dir")
     args.add_all(
         [name + ("=" + value if value else "") for name, value in defines.items()],
@@ -98,6 +100,9 @@ place of the design: as files, or as a `verilog_library`. The output group `repo
 `abut route` prints.""",
     implementation = _abut_route_impl,
     attrs = {
+        "allow_missing_modules": attr.bool(
+            doc = "Accept modules without source, such as memories. The build prints their names.",
+        ),
         "defines": attr.string_dict(
             doc = "Preprocessor macros, as `NAME: VALUE`. An empty value defines `NAME` alone.",
         ),
