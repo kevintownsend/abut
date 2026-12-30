@@ -21,6 +21,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from abut import filelist
 from abut.connections import BlockConnection, block_connections
 from abut.errors import AbutError
 from abut.frontend import load_design
@@ -54,8 +55,8 @@ class Sources:
     defines: list[str] = field(default_factory=list)
 
     def load(self) -> Design:
-        return load_design(self.files, self.top, self.include_dirs, self.defines,
-                           open_modules=self.open_modules)
+        return load_design(filelist.Sources(self.files, self.include_dirs, self.defines),
+                           self.top, open_modules=self.open_modules)
 
     def moved_to(self, directory: Path) -> "Sources":
         """The same design as `abut route` wrote it, which is with all files in one directory."""

@@ -365,6 +365,7 @@ def plan_feedthroughs(design: Design, spec: RouteSpec) -> Plan:
     if spec.top != design.top:
         raise AbutError(f"the routes are for top `{spec.top}`, design top is `{design.top}`")
     design = design.opened_to(spec.wrappers())  # `abut nets --open` may have opened more
+    _check_missing(design, spec)
     found: dict[tuple[str, Part], tuple[Design, Signal, list[Route]]] = {}
     for route in spec.routes:
         scope, signal = find_signal(design, route.net)
@@ -391,6 +392,20 @@ def plan_feedthroughs(design: Design, spec: RouteSpec) -> Plan:
         _check_wrappers(design, layout, plan)
     plan.warnings = _skewed_parts(design, flat, plan) + _used_elsewhere(design, plan)
     return plan
+
+
+def _check_missing(design: Design, spec: RouteSpec) -> None:
+    """Reject routes that need to know about instances without source."""
+    missing = {name for scope in design.scopes() for name in scope.missing}
+    for route in spec.routes:
+        for name in route.via:
+            if name in missing:
+                raise AbutError(f"net `{route.net}`: {name} has no source, so abut cannot add a "
+                                "feedthrough to it")
+        for name in route.to or []:
+            if name in missing:
+                raise AbutError(f"net `{route.net}`: {name} has no source, so abut does not know "
+                                "its ports; write an empty module with them to route to it")
 
 
 def split_problem(net: Net, connection: Connection) -> str | None:
@@ -515,6 +530,8 @@ def _layouts(design: Design, choices: list[ModuleChoice]) -> list[Layout]:
     layouts: list[Layout] = []
     for choice in choices:
         name = choice.name
+        if name in design.missing_modules:
+            raise AbutError(f"module `{name}` has no source, so abut cannot edit it")
         if name not in instances:
             raise AbutError(f"module `{name}` has no instances in the top module")
         if choice.clock and choice.clock not in design.modules[name].port_names:
@@ -679,6 +696,10 @@ def unroutable_reason(signal: Signal) -> str | None:
     drivers = signal.drivers
     if len(drivers) == 1 and drivers[0].part.covers(signal.part):
         return None
+    hidden = [u.place for u in net.other_reads if u.missing and u.part.overlaps(signal.part)]
+    if not drivers and hidden:
+        return (f"has no driver, unless it is at {', '.join(hidden)}; an empty module with the "
+                "ports would tell")
     parts = [signal_of(net, d.part) for d in drivers]
     if not drivers or any(p is None or p.part.covers(signal.part) for p in parts):
         return f"has {len(drivers)} instance drivers (expected 1)"

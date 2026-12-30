@@ -8,7 +8,7 @@ module, and connected directly.
 
 from dataclasses import dataclass, field, fields, replace
 
-from .model import PORT, Connection, Design, Direction, Net, Use
+from .model import PORT, Connection, Design, Direction, Net
 from .parts import Part
 
 
@@ -199,6 +199,7 @@ def flatten(design: Design) -> Design:
         instances={name: i for scope in scopes for name, i in scope.instances.items()},
         modules={name: m for scope in scopes for name, m in scope.modules.items()},
         generated=[text for scope in scopes for text in scope.generated],
+        missing={name: m for scope in scopes for name, m in scope.missing.items()},
         copies={},
         wrappers={},
     )
@@ -253,10 +254,10 @@ def _collect(flat: Net, scope: Design, net: Net, window: Part, shift: int,
             if any(d.instance == PORT and d.part.overlaps(p) for d in n.drivers):
                 continue  # it is a net of its own, from an input of the wrapper
             _collect(flat, found.scope, n, p, to_flat + _distance(found, n, p), "out")
-    flat.other_reads += [Use(u.place, shifted(u.part)) for u in net.other_reads
+    flat.other_reads += [replace(u, part=shifted(u.part)) for u in net.other_reads
                          if u.part.overlaps(window)]
     if not entered or copy:
-        flat.other_drivers += [Use(u.place, shifted(u.part)) for u in net.other_drivers
+        flat.other_drivers += [replace(u, part=shifted(u.part)) for u in net.other_drivers
                                if u.part.overlaps(window)]
 
 

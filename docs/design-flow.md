@@ -85,6 +85,8 @@ a_to_d     8  u_a   u_d
 7 connection(s) to the top module's ports not listed; --ports lists them
 ```
 
+For a design with many files, use a file list; see [Giving abut your design](sources.md).
+
 Compare each line with the floorplan. If the two blocks share an edge, or face each
 other across a gap, the connection needs nothing. Touching at a corner does not count.
 Here `u_a` and `u_b` are neighbors, but `u_a` and `u_d` are not, so `a_to_d` needs a
@@ -123,7 +125,8 @@ note: a from u_a goes to logic or a generate block at top.sv:5; blocks it reache
 
 Look at that line. If the net goes on to another block, connect the two blocks with one net
 instead, so that it is listed and can be routed. There are similar notes for blocks in
-generate blocks and for `inout` ports; check those connections by hand.
+generate blocks, for blocks [without source](sources.md#modules-without-source) and for `inout`
+ports; check those connections by hand.
 
 A note can also say that `abut` cannot split a connection, such as one to a whole unpacked
 struct. A route for one field can then only go through blocks inside the wrapper that reads it,
